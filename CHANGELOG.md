@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.3.3 — 2026-12-01
+
+### Fixed
+
+- The app no longer stays frozen after waking the PC from sleep, unlocking it,
+  or returning to it after a long idle period. Resume/unlock/idle-return now
+  probes both renderers immediately, rebuilds the embedded YouTube Music view,
+  and restores the current track instead of waiting for a stale heartbeat.
+- Widget recovery is much faster when the window is focused or reopened after
+  being in the background, so a frozen frame no longer has to wait for the
+  regular health sweep.
+- If a soft player reload does not recover, the app now recreates the player
+  view (a fresh renderer process). If that also fails, the app restarts itself
+  automatically instead of requiring a manual close and reopen.
+- The tray **Reload player** action and `Ctrl+R` now perform the hard player
+  reset, and the error screen's **Try again** button recreates the player view.
+- Added **Restart app** to the tray menu for a guaranteed manual recovery.
+- The watchdog now gives the app a grace period after system sleep instead of
+  confusing a stale pre-sleep heartbeat with a hung main process.
+- The player watchdog also detects pages that never finish loading and heals
+  them even when the app UI itself is responsive.
+- Reduced background player polling and removed costly CSS `:has()` selectors to
+  lower long-session load.
+
+### Diagnostics
+
+- Recovery actions are written to `recovery.log` in the app's user-data folder
+  and included in **Copy diagnostics**.
+
 ## 1.3.2 — 2026-11-28
 
 ### Fixed

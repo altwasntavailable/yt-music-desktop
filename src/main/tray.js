@@ -87,6 +87,12 @@ class TrayController {
           if (this.options.onReloadPlayer) this.options.onReloadPlayer();
         }
       },
+      {
+        label: 'Restart app',
+        click: () => {
+          if (this.options.onRestartApp) this.options.onRestartApp();
+        }
+      },
       { type: 'separator' },
       {
         label: paused ? 'Play' : 'Pause',

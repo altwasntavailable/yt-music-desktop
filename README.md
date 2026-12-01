@@ -41,8 +41,8 @@ Unofficial. Not affiliated with YouTube or Google.
 
 Download **[the latest release](https://github.com/altwasntavailable/yt-music-desktop/releases/latest)**.
 
-- **Installer:** [YT-Music-Desktop-Setup-1.3.2.exe](https://github.com/altwasntavailable/yt-music-desktop/releases/latest/download/YT-Music-Desktop-Setup-1.3.2.exe)
-- **Portable:** [YT-Music-Desktop-Portable-1.3.2.exe](https://github.com/altwasntavailable/yt-music-desktop/releases/latest/download/YT-Music-Desktop-Portable-1.3.2.exe)
+- **Installer:** [YT-Music-Desktop-Setup-1.3.3.exe](https://github.com/altwasntavailable/yt-music-desktop/releases/latest/download/YT-Music-Desktop-Setup-1.3.3.exe)
+- **Portable:** [YT-Music-Desktop-Portable-1.3.3.exe](https://github.com/altwasntavailable/yt-music-desktop/releases/latest/download/YT-Music-Desktop-Portable-1.3.3.exe)
 - **All releases:** https://github.com/altwasntavailable/yt-music-desktop/releases
 - **Verify:** compare each downloaded file with `SHA256SUMS.txt` from the same release.
 - **Winget:** manifest prepared in [`packaging/winget`](packaging/winget); submission to the Winget repository is pending.
@@ -73,7 +73,7 @@ Download **[the latest release](https://github.com/altwasntavailable/yt-music-de
 - **Discord Rich Presence** — one click to connect; shows the current song on your Discord profile.
 - **System tray** — closing the window keeps the music playing; control playback and panels from the tray.
 - **Windows desktop integration** - taskbar thumbnail buttons, jump-list actions and recent downloads, taskbar download progress and completion/error overlays, and optional track notifications while hidden.
-- **Automatic crash recovery** — recovers the UI or player renderer if Chromium freezes; a separate watchdog process restarts the app if its main process stops responding.
+- **Automatic crash recovery** - rebuilds the player immediately after sleep, unlock, or long idle; recovers the UI or player renderer if Chromium freezes; and restarts itself if a renderer cannot recover. A separate watchdog process handles main-process hangs.
 - **Playback extras** — speed control (0.5×–2×), fade transitions, and automatic volume normalization; the speed setting also applies to offline playback.
 - **Diagnostics** — copy app/tool/download status and recent logs, or open the app data and download folders. Nothing is uploaded.
 - **Automatic updates** — installed builds check for updates on startup and every six hours; a downloaded update remains visible when you reopen Settings.
@@ -366,7 +366,9 @@ packaging/winget/            Winget manifest for package-manager installs
 Check your internet connection and click **Try again**. The app loads `music.youtube.com` in an embedded Chromium view. If you are offline or the page will not load, click **Offline library** on the error screen to play downloaded tracks.
 
 **The app was left in the background and seems frozen**
-The app watches both renderers and automatically restarts them if Chromium stops responding, including after the system wakes from sleep. A separate watchdog process also restarts the app if its main process hangs. If you need to force it manually, use **Reload window** or **Reload player** from the tray menu, or press `Ctrl+R` to reload the player and `Ctrl+Shift+R` to reload the app window. Watchdog restarts are logged to `watchdog.log` in the app’s user-data folder.
+The app now rebuilds the YouTube Music player as soon as the PC resumes from sleep, the screen is unlocked, or you return after a long idle period. It also restores the current track and playback position. Short background pauses are probed immediately when the window is focused or reopened. If a soft reload does not work, the app recreates the player view; if that still fails, it restarts itself automatically. A separate watchdog process also restarts the app if its main process hangs.
+
+If you need to force it manually, use **Reload player** (hard player reset), **Reload window**, or **Restart app** from the tray menu, press `Ctrl+R` to reset the player, or press `Ctrl+Shift+R` to reload the app window. Recovery actions are logged to `recovery.log` and watchdog restarts to `watchdog.log` in the app’s user-data folder; both are included with **Copy diagnostics** in Settings.
 
 **Google says the browser may not be secure**
 This is Google rejecting a browser with an automation/debugging signal. The app now offers to import the existing Chrome/Edge/Brave/Vivaldi session instead, and the separate sign-in window disables that signal while keeping the private pipe. If import says the browser is still running, close all Chrome/Edge windows and choose **Retry now**. If no saved session is found, sign in to YouTube Music in that browser first or choose the separate browser sign-in.

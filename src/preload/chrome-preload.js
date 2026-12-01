@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('desktop', {
   openExternal: (url) => ipcRenderer.invoke('shell:open-external', url),
   clearSession: () => ipcRenderer.invoke('session:clear'),
   getAppInfo: () => ipcRenderer.invoke('app:info'),
+  getInitialPlayerUrl: () => ipcRenderer.invoke('app:initial-player-url'),
   confirmSignOut: () => ipcRenderer.invoke('app:confirm-signout'),
   copyDiagnostics: () => ipcRenderer.invoke('app:copy-diagnostics'),
   openAppData: () => ipcRenderer.invoke('app:open-user-data'),

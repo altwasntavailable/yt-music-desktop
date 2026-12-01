@@ -84,6 +84,9 @@ app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 app.commandLine.appendSwitch('disable-background-media-suspend');
+// The player is a dedicated music app: after a wake-up it must be able to
+// resume the current track without waiting for a fresh mouse/keyboard gesture.
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 // Network-level ad/tracker blocking. The player-level skip in the renderer
 // handles first-party YouTube ads that are served from the content domains.
@@ -112,8 +115,19 @@ const RECOVERY_LIMIT = 3;
 const WATCHDOG_INTERVAL_MS = 10 * 1000;
 const HEARTBEAT_STALE_MS = 45 * 1000;
 const PROBE_TIMEOUT_MS = 5000;
-const RECOVERY_GRACE_MS = 5000;
+const RECOVERY_GRACE_MS = 2500;
 const WAKE_QUIET_PERIOD_MS = 15 * 1000;
+// Wake/idle recovery must feel immediate: probe quickly, then rebuild the
+// player view instead of waiting for the normal stale-heartbeat sweep.
+const WAKE_PROBE_TIMEOUT_MS = 3000;
+const WAKE_RECOVERY_DEBOUNCE_MS = 8000;
+const WAKE_HARD_RESET_MIN_AWAY_MS = 10 * 60 * 1000;
+const GUEST_RESET_VERIFY_MS = 20000;
+const GUEST_RESET_RETRY_MS = 12000;
+const IDLE_MONITOR_INTERVAL_MS = 10 * 1000;
+const IDLE_RETURN_MIN_MS = 60 * 1000;
+const RELAUNCH_WINDOW_MS = 15 * 60 * 1000;
+const RELAUNCH_LIMIT = 3;
 
 let mainWindow = null;
 let guestContents = null;
@@ -151,6 +165,20 @@ let watchdogHeartbeatTimer = null;
 let watchdogHeartbeatWriting = false;
 let blockedRequestCount = 0;
 let desktopIntegration = null;
+let lastGuestUrl = '';
+let pendingGuestUrl = '';
+let guestAttachedAt = 0;
+let guestLastLoadedAt = 0;
+let guestResetPending = false;
+let guestResetTimer = null;
+let guestRecoveryCheckTimer = null;
+let guestRecoveryStage = 0;
+let wakeRecoveryRunning = false;
+let lastWakeRecoveryAt = 0;
+let idleMonitorTimer = null;
+let idleSince = 0;
+let systemSuspendedAt = 0;
+let relaunchHistory = [];
 
 app.setName('YT Music Desktop');
 
@@ -190,11 +218,43 @@ function sendToRenderer(channel, payload) {
   }
 }
 
-function sendCommand(type) {
-  sendToRenderer('app:command', { type });
+function sendCommand(type, payload) {
+  sendToRenderer('app:command', { type, ...(payload || {}) });
 }
 
 /* ---------- Renderer health / recovery ---------- */
+
+const recoveryLogLines = [];
+
+function recoveryLog(message) {
+  const text = String(message || '');
+  console.log('[recovery]', text);
+  recoveryLogLines.push(text);
+  if (recoveryLogLines.length > 80) recoveryLogLines.shift();
+
+  if (!app.isReady()) return;
+  try {
+    const file = path.join(app.getPath('userData'), 'recovery.log');
+    fs.appendFile(file, `${new Date().toISOString()} ${text}\n`, (error) => {
+      if (error && IS_DEV) console.warn('[recovery] Could not write log:', error.message);
+    });
+  } catch (error) {
+    // Logging must never break recovery.
+  }
+}
+
+function trimRecoveryLog() {
+  if (!app.isReady()) return;
+  try {
+    const file = path.join(app.getPath('userData'), 'recovery.log');
+    const stat = fs.statSync(file);
+    if (stat.size > 512 * 1024) {
+      fs.renameSync(file, `${file}.old`);
+    }
+  } catch (error) {
+    // The log may not exist yet.
+  }
+}
 
 function deliverableWindow() {
   return Boolean(mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed());
@@ -257,10 +317,13 @@ async function probeContents(contents, timeoutMs = PROBE_TIMEOUT_MS) {
   }
 }
 
-async function probeContentsWithRetry(contents, timeoutMs = PROBE_TIMEOUT_MS) {
+async function probeContentsWithRetry(contents, timeoutMs = PROBE_TIMEOUT_MS, retries = 1) {
   if (await probeContents(contents, timeoutMs)) return true;
-  await new Promise((resolve) => setTimeout(resolve, 1200));
-  return probeContents(contents, timeoutMs);
+  for (let attempt = 0; attempt < retries; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    if (await probeContents(contents, timeoutMs)) return true;
+  }
+  return false;
 }
 
 function showRecoveryDialog() {
@@ -291,19 +354,28 @@ function showRecoveryDialog() {
   });
 }
 
+function preserveGuestUrl() {
+  if (pendingGuestUrl) return;
+  if (lastGuestUrl && /^https:\/\/music\.youtube\.com(?:\/|$)/i.test(lastGuestUrl)) {
+    pendingGuestUrl = lastGuestUrl;
+  }
+}
+
 function beginWindowRecovery(reason) {
   if (isQuitting || !deliverableWindow()) return false;
   if (windowReloadPending) return true;
   if (!canRecover('window')) {
     console.error('[window] Not recovering (%s): recovery limit reached.', reason);
-    showRecoveryDialog();
+    recoveryLog(`window recovery limit reached (${reason}); restarting the app`);
+    relaunchForRecovery(`window recovery limit (${reason})`);
     return false;
   }
 
   noteRecovery('window');
+  preserveGuestUrl();
   windowReloadPending = true;
   lastHeartbeatAt = Date.now();
-  console.warn('[window] Recovering renderer: %s', reason);
+  recoveryLog(`recovering app renderer: ${reason}`);
   return true;
 }
 
@@ -318,6 +390,7 @@ function finishWindowRecovery() {
     mainWindow.webContents.reload();
   } catch (error) {
     console.error('[window] Could not reload renderer:', error.message);
+    recoveryLog(`app renderer reload failed: ${error.message}`);
   }
 
   // A crashed renderer occasionally ignores the first reload. Make sure the
@@ -325,8 +398,18 @@ function finishWindowRecovery() {
   setTimeout(() => {
     if (isQuitting || !deliverableWindow()) return;
     if (lastHeartbeatAt >= reloadStartedAt) return;
-    console.warn('[window] Renderer did not start after reload; restarting again.');
+    recoveryLog('app renderer did not start after reload; forcing a renderer restart');
     restartMainRenderer('reload did not recover');
+
+    // If even a forced renderer restart does not bring back the UI, the app
+    // itself is wedged (usually a dead GPU/compositor). Relaunch it
+    // automatically instead of asking the user to close and reopen it.
+    setTimeout(() => {
+      if (isQuitting || !deliverableWindow()) return;
+      if (lastHeartbeatAt >= reloadStartedAt) return;
+      recoveryLog('app renderer is still not responding; restarting the app');
+      relaunchForRecovery('app renderer did not recover');
+    }, 15000);
   }, 12000);
 }
 
@@ -339,6 +422,8 @@ function restartMainRenderer(reason) {
   if (!beginWindowRecovery(reason)) return;
 
   if (mainWindow.webContents.isCrashed()) {
+    // The guest page is recreated from index.html when the app renderer
+    // restarts. Remember where the player was so it can be restored.
     setTimeout(finishWindowRecovery, 200);
     return;
   }
@@ -356,19 +441,105 @@ function restartMainRenderer(reason) {
   }
 }
 
+function clearGuestRecoveryCheck() {
+  clearTimeout(guestRecoveryCheckTimer);
+  guestRecoveryCheckTimer = null;
+}
+
+function resetGuestRecoveryState() {
+  guestRecoveryStage = 0;
+  guestResetPending = false;
+  guestReloadPending = false;
+  clearGuestRecoveryCheck();
+  clearTimeout(guestResetTimer);
+  guestResetTimer = null;
+}
+
+function scheduleGuestRecoveryCheck(contents, reason, delay = GUEST_RESET_VERIFY_MS) {
+  clearGuestRecoveryCheck();
+  guestRecoveryCheckTimer = setTimeout(async () => {
+    guestRecoveryCheckTimer = null;
+    if (isQuitting || guestContents !== contents || !contents || contents.isDestroyed()) return;
+
+    const loading = contents.isLoading();
+    const stuck = loading && guestLoadStartedAt && Date.now() - guestLoadStartedAt > 30000;
+    if (loading && !stuck) {
+      scheduleGuestRecoveryCheck(contents, reason, GUEST_RESET_RETRY_MS);
+      return;
+    }
+
+    if (!loading) {
+      const alive = await probeContents(contents, WAKE_PROBE_TIMEOUT_MS);
+      if (alive && !isQuitting && guestContents === contents) {
+        resetGuestRecoveryState();
+        recoveryLog(`player renderer recovered (${reason})`);
+        return;
+      }
+    }
+
+    if (guestRecoveryStage < 1) {
+      requestGuestHardReset(`soft recovery did not work (${reason})`);
+    } else {
+      relaunchForRecovery(`player did not recover (${reason})`);
+    }
+  }, Math.max(1000, delay));
+}
+
+function requestGuestHardReset(reason, options = {}) {
+  if (isQuitting || !deliverableWindow()) return false;
+  if (guestResetPending) return true;
+
+  if (guestRecoveryStage < 1) guestRecoveryStage = 1;
+  guestResetPending = true;
+  guestReloadPending = false;
+  clearGuestRecoveryCheck();
+  recoveryLog(`recreating player view: ${reason}`);
+  sendToRenderer('guest:crashed', { reason, recovering: true });
+  sendCommand('hard-reset-player', {
+    reason,
+    preservePlayback: options.preservePlayback !== false
+  });
+
+  clearTimeout(guestResetTimer);
+  guestResetTimer = setTimeout(() => {
+    guestResetTimer = null;
+    if (isQuitting) return;
+    guestResetPending = false;
+
+    const guest = guestContents;
+    if (!guest || guest.isDestroyed()) {
+      if (guestRecoveryStage < 2) {
+        guestRecoveryStage = 2;
+        requestGuestHardReset(`player view is still missing (${reason})`);
+      } else {
+        relaunchForRecovery(`player view is missing (${reason})`);
+      }
+      return;
+    }
+
+    scheduleGuestRecoveryCheck(guest, `hard reset (${reason})`, GUEST_RESET_RETRY_MS);
+  }, GUEST_RESET_VERIFY_MS);
+  return true;
+}
+
 function beginGuestRecovery(reason) {
-  if (isQuitting || !guestContents || guestContents.isDestroyed()) return false;
-  if (guestReloadPending) return true;
+  if (isQuitting || !deliverableWindow()) return false;
+  if (!guestContents || guestContents.isDestroyed()) {
+    requestGuestHardReset(`player view unavailable (${reason})`);
+    return false;
+  }
+  if (guestReloadPending || guestResetPending) return true;
   if (!canRecover('guest')) {
     console.error('[guest] Not recovering (%s): recovery limit reached.', reason);
-    sendToRenderer('guest:crashed', { reason, recovering: false, fatal: true });
-    showRecoveryDialog();
+    recoveryLog(`player recovery limit reached (${reason}); recreating it`);
+    requestGuestHardReset(`recovery limit (${reason})`);
     return false;
   }
 
   noteRecovery('guest');
   guestReloadPending = true;
-  console.warn('[guest] Recovering player renderer: %s', reason);
+  sendToRenderer('guest:crashed', { reason, recovering: true });
+  recoveryLog(`recovering player renderer: ${reason}`);
   return true;
 }
 
@@ -381,15 +552,18 @@ function finishGuestRecovery(contents) {
   try {
     contents.reload();
   } catch (error) {
-    console.error('[guest] Could not reload player renderer:', error.message);
-    sendToRenderer('guest:crashed', { reason: 'reload-failed', recovering: false, fatal: true });
+    recoveryLog(`player renderer reload failed: ${error.message}`);
+    sendToRenderer('guest:crashed', { reason: 'reload-failed', recovering: true });
+    requestGuestHardReset('player renderer reload failed');
+    return;
   }
+  scheduleGuestRecoveryCheck(contents, 'soft reload', GUEST_RESET_VERIFY_MS);
 }
 
 function reloadGuest(reason) {
   const contents = guestContents;
   if (!contents || contents.isDestroyed()) {
-    sendCommand('reload-player');
+    requestGuestHardReset(`reload requested (${reason})`);
     return;
   }
   if (!beginGuestRecovery(reason)) return;
@@ -399,6 +573,7 @@ function reloadGuest(reason) {
 function restartGuestRenderer(reason) {
   const contents = guestContents;
   if (!beginGuestRecovery(reason)) return;
+  if (!contents || contents.isDestroyed()) return;
 
   if (contents.isCrashed()) {
     setTimeout(() => finishGuestRecovery(contents), 200);
@@ -411,20 +586,198 @@ function restartGuestRenderer(reason) {
       if (guestReloadPending) finishGuestRecovery(contents);
     }, 1500);
   } catch (error) {
-    console.error('[guest] Could not restart player renderer:', error.message);
+    recoveryLog(`player renderer restart failed: ${error.message}`);
     setTimeout(() => finishGuestRecovery(contents), 350);
+  }
+}
+
+/* ---------- Wake / app relaunch ---------- */
+
+function relaunchHistoryPath() {
+  try {
+    return path.join(app.getPath('userData'), 'recovery-restarts.json');
+  } catch (error) {
+    return '';
+  }
+}
+
+function readRelaunchHistory() {
+  const file = relaunchHistoryPath();
+  if (!file) return [];
+  try {
+    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!Array.isArray(value)) return [];
+    return value
+      .map((time) => Number(time))
+      .filter((time) => Number.isFinite(time));
+  } catch (error) {
+    return [];
+  }
+}
+
+function writeRelaunchHistory() {
+  const file = relaunchHistoryPath();
+  if (!file) return;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(relaunchHistory), 'utf8');
+  } catch (error) {
+    // The in-memory limit still protects this run.
+  }
+}
+
+function canRelaunchForRecovery() {
+  const now = Date.now();
+  relaunchHistory = Array.from(new Set([
+    ...relaunchHistory,
+    ...readRelaunchHistory()
+  ]))
+    .map((time) => Number(time))
+    .filter((time) => Number.isFinite(time) && now - time < RELAUNCH_WINDOW_MS);
+  return relaunchHistory.length < RELAUNCH_LIMIT;
+}
+
+function relaunchForRecovery(reason, options = {}) {
+  if (isQuitting) return false;
+  const force = Boolean(options.force);
+
+  if (!force && (!app.isPackaged || WATCHDOG_DISABLED)) {
+    // Debug/screenshot sessions must not relaunch themselves in a loop.
+    recoveryLog(`app restart skipped in this debug session (${reason})`);
+    return false;
+  }
+
+  if (!force && !canRelaunchForRecovery()) {
+    recoveryLog(`app restart skipped (${reason}): restart limit reached`);
+    showRecoveryDialog();
+    return false;
+  }
+
+  relaunchHistory.push(Date.now());
+  writeRelaunchHistory();
+  recoveryLog(`restarting the app to recover (${reason})`);
+  writeProcessHeartbeat(true, true);
+
+  let args = relaunchArgs();
+  const hidden = !force
+    && mainWindow
+    && !mainWindow.isDestroyed()
+    && !mainWindow.isVisible();
+  if (hidden && !args.includes('--hidden')) args = [...args, '--hidden'];
+
+  try {
+    app.relaunch({ execPath: appExecutablePath(), args });
+  } catch (error) {
+    recoveryLog(`app restart failed: ${error.message}`);
+    showRecoveryDialog();
+    return false;
+  }
+  quitApp();
+  return true;
+}
+
+async function recoverFromWake(source, options = {}) {
+  if (isQuitting || !deliverableWindow()) return;
+  const now = Date.now();
+  if (wakeRecoveryRunning) return;
+  if (now - lastWakeRecoveryAt < WAKE_RECOVERY_DEBOUNCE_MS) return;
+
+  lastWakeRecoveryAt = now;
+  wakeRecoveryRunning = true;
+  lastHeartbeatAt = now;
+  const hardResetGuest = Boolean(options.hardResetGuest);
+  const awayMs = Number(options.awayMs) || 0;
+  const timeout = Number(options.timeout) || WAKE_PROBE_TIMEOUT_MS;
+
+  recoveryLog(
+    `wake recovery (${source})${awayMs ? `, away ${Math.round(awayMs / 1000)}s` : ''}`
+    + `${hardResetGuest ? ', rebuilding player' : ''}`
+  );
+  nudgeWindow();
+
+  try {
+    // Let the compositor produce a frame after resume before probing.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    if (isQuitting || !deliverableWindow()) return;
+
+    const win = mainWindow;
+    const windowLoading = win.webContents.isLoading();
+    const loadStuck = windowLoading
+      && windowLoadStartedAt
+      && Date.now() - windowLoadStartedAt > 30000;
+    if (windowLoading && !loadStuck) {
+      scheduleHealthCheck('wake-app-loading', 4000, {
+        force: true,
+        timeout,
+        retries: 0
+      });
+      return;
+    }
+
+    const uiAlive = await probeContents(win.webContents, timeout);
+    if (isQuitting || mainWindow !== win || win.isDestroyed()) return;
+
+    if (!uiAlive) {
+      recoveryLog('app renderer did not answer after wake; restarting it');
+      restartMainRenderer(`wake recovery (${source})`);
+      return;
+    }
+    lastHeartbeatAt = Date.now();
+
+    if (guestResetPending || guestReloadPending) return;
+    const guest = guestContents;
+    if (!guest || guest.isDestroyed()) {
+      if (hardResetGuest) requestGuestHardReset(`wake recovery (${source})`);
+      return;
+    }
+
+    const loading = guest.isLoading();
+    const stuck = loading && guestLoadStartedAt && Date.now() - guestLoadStartedAt > 30000;
+    if (loading && !stuck) {
+      // A recovery is already in progress; let it finish.
+      scheduleHealthCheck('wake-load-in-progress', 5000, {
+        force: true,
+        timeout,
+        retries: 0
+      });
+      return;
+    }
+    if (!loading || stuck) {
+      const guestAlive = await probeContents(guest, timeout);
+      if (isQuitting || guestContents !== guest || guest.isDestroyed()) return;
+      if (!guestAlive) {
+        recoveryLog('player renderer did not answer after wake; restarting it');
+        restartGuestRenderer(`wake recovery (${source})`);
+        return;
+      }
+    }
+
+    if (hardResetGuest) {
+      // The page can still answer JavaScript while its media pipeline or
+      // compositor is broken after sleep. Rebuild the embedded view so the
+      // user gets a fresh YouTube Music renderer instead of a frozen frame.
+      requestGuestHardReset(`wake recovery (${source})`);
+    } else {
+      sendCommand('wake-recover', { reason: source });
+      scheduleHealthCheck('wake-recover', 2500, { force: true, timeout, retries: 0 });
+    }
+  } catch (error) {
+    recoveryLog(`wake recovery failed: ${error.message}`);
+  } finally {
+    wakeRecoveryRunning = false;
   }
 }
 
 async function verifyRendererHealth(source, options = {}) {
   if (isQuitting || !deliverableWindow()) return;
   if (IS_DEV && mainWindow.webContents.isDevToolsOpened()) return;
-  if (healthCheckRunning) return;
+  if (healthCheckRunning || wakeRecoveryRunning) return;
 
   healthCheckRunning = true;
   try {
     const force = Boolean(options.force);
     const timeout = Number(options.timeout) || PROBE_TIMEOUT_MS;
+    const retries = Number.isFinite(Number(options.retries)) ? Number(options.retries) : 1;
     const win = mainWindow;
     const heartbeatAge = Date.now() - lastHeartbeatAt;
     const windowLoading = win.webContents.isLoading();
@@ -433,16 +786,21 @@ async function verifyRendererHealth(source, options = {}) {
       && Date.now() - windowLoadStartedAt > 30000;
 
     if ((force || heartbeatAge >= HEARTBEAT_STALE_MS) && (!windowLoading || windowLoadStuck)) {
-      const alive = await probeContentsWithRetry(win.webContents, timeout);
+      const alive = await probeContentsWithRetry(win.webContents, timeout, retries);
       if (alive) {
         lastHeartbeatAt = Date.now();
       } else if (!isQuitting && mainWindow === win && !win.isDestroyed()) {
         console.warn('[health] Window renderer did not answer (%s).', source);
+        recoveryLog(`app renderer health check failed (${source})`);
         if (win.webContents.isCrashed()) reloadMainWindow(`health check: crashed (${source})`);
         else restartMainRenderer(`health check: unresponsive (${source})`);
         return;
       }
     }
+
+    // A soft/hard player recovery is already in flight; probing now would
+    // race with the reload and can cause an unnecessary second restart.
+    if (guestReloadPending || guestResetPending) return;
 
     const guest = guestContents;
     if (!isQuitting && guest && !guest.isDestroyed()) {
@@ -453,10 +811,14 @@ async function verifyRendererHealth(source, options = {}) {
 
       if (guest.isCrashed()) {
         reloadGuest(`health check: crashed (${source})`);
-      } else if (!guestLoading || guestLoadStuck) {
-        const alive = await probeContentsWithRetry(guest, timeout);
+      } else if (guestLoadStuck) {
+        recoveryLog(`player page load is stuck (${source}); restarting it`);
+        restartGuestRenderer(`health check: load stuck (${source})`);
+      } else if (!guestLoading) {
+        const alive = await probeContentsWithRetry(guest, timeout, retries);
         if (!alive && !isQuitting && guestContents === guest && !guest.isDestroyed()) {
           console.warn('[health] Player renderer did not answer (%s).', source);
+          recoveryLog(`player renderer health check failed (${source})`);
           restartGuestRenderer(`health check: unresponsive (${source})`);
         }
       }
@@ -482,14 +844,39 @@ function startHealthWatchdog() {
   lastHeartbeatAt = Date.now();
   healthCheckInterval = setInterval(() => {
     if (isQuitting || !deliverableWindow()) return;
-    if (!mainWindow.isVisible() || mainWindow.isMinimized()) return;
+    if (healthCheckRunning || wakeRecoveryRunning) return;
+
+    // A player page can get stuck loading even while the app UI is healthy.
+    // Detect that independently of the UI heartbeat.
+    const guest = guestContents;
+    if (guest && !guest.isDestroyed() && !guestResetPending && !guestReloadPending) {
+      const guestLoading = guest.isLoading();
+      const guestLoadStuck = guestLoading
+        && guestLoadStartedAt
+        && Date.now() - guestLoadStartedAt > 45000;
+      const neverLoaded = !guestLastLoadedAt
+        && guestAttachedAt
+        && Date.now() - guestAttachedAt > 60000;
+      if (guestLoadStuck || neverLoaded) {
+        recoveryLog('player page appears stuck while loading');
+        scheduleHealthCheck('player-load-stuck', 0, {
+          force: true,
+          timeout: WAKE_PROBE_TIMEOUT_MS,
+          retries: 0
+        });
+        return;
+      }
+    }
+
+    // Keep checking while hidden/minimized too. Music is expected to keep
+    // playing in the tray, and a player that froze while hidden should be
+    // healed before the user opens the window again.
     const loading = mainWindow.webContents.isLoading();
     const loadingTooLong = loading
       && windowLoadStartedAt
       && Date.now() - windowLoadStartedAt > 30000;
     if (loading && !loadingTooLong) return;
     if (Date.now() - lastHeartbeatAt < HEARTBEAT_STALE_MS) return;
-    if (healthCheckRunning) return;
     scheduleHealthCheck('heartbeat', 0);
   }, WATCHDOG_INTERVAL_MS);
   if (healthCheckInterval.unref) healthCheckInterval.unref();
@@ -592,6 +979,19 @@ function stopProcessWatchdog() {
   watchdogProcess = null;
 }
 
+function systemIdleSeconds() {
+  try {
+    return Math.max(0, Number(powerMonitor.getSystemIdleTime()) || 0);
+  } catch (error) {
+    return 0;
+  }
+}
+
+function currentIdleAwayMs() {
+  if (!idleSince) return 0;
+  return Math.max(0, Date.now() - idleSince);
+}
+
 function markAway() {
   if (!awayStartedAt) awayStartedAt = Date.now();
 }
@@ -617,21 +1017,87 @@ function checkWake(source) {
   if (isQuitting || !deliverableWindow() || !awayStartedAt) return;
   const awayMs = Date.now() - awayStartedAt;
   awayStartedAt = 0;
-  if (awayMs >= WAKE_QUIET_PERIOD_MS) {
-    scheduleHealthCheck(source, 800, { force: true });
+  if (awayMs < WAKE_QUIET_PERIOD_MS) return;
+
+  const idleAwayMs = currentIdleAwayMs();
+  const backgroundMs = Math.max(awayMs, idleAwayMs);
+  if (backgroundMs >= WAKE_HARD_RESET_MIN_AWAY_MS) {
+    recoverFromWake(source, {
+      awayMs: backgroundMs,
+      hardResetGuest: true,
+      timeout: WAKE_PROBE_TIMEOUT_MS
+    });
+    return;
   }
+
+  // Focus/show after a shorter pause: probe immediately with a short timeout
+  // so a frozen renderer is restarted in seconds instead of a minute.
+  scheduleHealthCheck(source, 350, { force: true, timeout: WAKE_PROBE_TIMEOUT_MS, retries: 0 });
+}
+
+function startIdleMonitor() {
+  if (idleMonitorTimer) return;
+  idleMonitorTimer = setInterval(() => {
+    if (isQuitting) return;
+    const idleSeconds = systemIdleSeconds();
+    const now = Date.now();
+
+    if (idleSeconds >= 60) {
+      if (!idleSince) idleSince = now - idleSeconds * 1000;
+      return;
+    }
+
+    if (!idleSince) return;
+    const awayMs = now - idleSince;
+    idleSince = 0;
+    if (awayMs < IDLE_RETURN_MIN_MS) return;
+
+    // The user is back after a real break (display off, lock screen, or just
+    // an untouched background app). Rebuild the long-lived player view now,
+    // before the first click lands on a frozen frame.
+    recoverFromWake('user returned after idle', {
+      awayMs,
+      hardResetGuest: awayMs >= WAKE_HARD_RESET_MIN_AWAY_MS,
+      timeout: WAKE_PROBE_TIMEOUT_MS
+    });
+  }, IDLE_MONITOR_INTERVAL_MS);
+
+  if (idleMonitorTimer.unref) idleMonitorTimer.unref();
+}
+
+function stopIdleMonitor() {
+  if (!idleMonitorTimer) return;
+  clearInterval(idleMonitorTimer);
+  idleMonitorTimer = null;
+  idleSince = 0;
 }
 
 function showWindow() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
+  const idleAwayMs = currentIdleAwayMs();
+  const hiddenAwayMs = awayStartedAt ? Date.now() - awayStartedAt : 0;
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
   if (tray) tray.setVisible(true);
   nudgeWindow();
-  // A tray click is the user's manual "come back" path. Always probe both
-  // renderers so a window that froze while hidden heals immediately.
-  scheduleHealthCheck('show-window', 700, { force: true });
+
+  // A tray click is the user's manual "come back" path. Probe both renderers
+  // immediately; after a long idle, rebuild the player instead of trying to
+  // refocus a page whose compositor may already be wedged.
+  if (Math.max(idleAwayMs, hiddenAwayMs) >= WAKE_HARD_RESET_MIN_AWAY_MS) {
+    recoverFromWake('show-window after idle', {
+      awayMs: Math.max(idleAwayMs, hiddenAwayMs),
+      hardResetGuest: true,
+      timeout: WAKE_PROBE_TIMEOUT_MS
+    });
+    return;
+  }
+  scheduleHealthCheck('show-window', 350, {
+    force: true,
+    timeout: WAKE_PROBE_TIMEOUT_MS,
+    retries: 0
+  });
 }
 
 function hideWindow() {
@@ -992,13 +1458,12 @@ function handleShortcut(event, input, contents) {
     event.preventDefault();
     if (input.shift) {
       if (mainWindow && !mainWindow.isDestroyed()) {
+        preserveGuestUrl();
         lastHeartbeatAt = Date.now();
         mainWindow.webContents.reload();
       }
-    } else if (guestContents && !guestContents.isDestroyed()) {
-      guestContents.reload();
     } else {
-      sendCommand('reload-player');
+      requestGuestHardReset('keyboard reload');
     }
     return;
   }
@@ -1019,7 +1484,10 @@ function showGuestContextMenu(contents, params) {
   if (contents.canGoBack()) {
     template.push({ label: 'Back', click: () => contents.goBack() });
   }
-  template.push({ label: 'Reload', click: () => contents.reload() });
+  template.push({
+    label: 'Reload',
+    click: () => requestGuestHardReset('context menu reload')
+  });
   template.push({ type: 'separator' });
   template.push({ role: 'cut', enabled: Boolean(params.editFlags && params.editFlags.canCut) });
   template.push({ role: 'copy', enabled: Boolean(params.editFlags && params.editFlags.canCopy) });
@@ -1098,7 +1566,18 @@ function configureAuthWindow(child) {
 }
 
 function configureGuest(contents) {
+  if (guestContents && guestContents !== contents && !guestContents.isDestroyed()) {
+    recoveryLog('a new player view was attached; dropping the previous one');
+  }
   guestContents = contents;
+  guestLoadStartedAt = 0;
+  guestAttachedAt = Date.now();
+  guestLastLoadedAt = 0;
+  clearGuestRecoveryCheck();
+  clearTimeout(guestResetTimer);
+  guestResetTimer = null;
+  guestResetPending = false;
+  guestReloadPending = false;
   let unresponsiveTimer = null;
   contents.session.setUserAgent(USER_AGENT, 'en-US,en');
   contents.setAudioMuted(false);
@@ -1174,6 +1653,7 @@ function configureGuest(contents) {
   contents.on('context-menu', (event, params) => showGuestContextMenu(contents, params));
   contents.on('unresponsive', () => {
     console.warn('[guest] Player renderer is unresponsive.');
+    recoveryLog('player renderer is unresponsive');
     clearTimeout(unresponsiveTimer);
     unresponsiveTimer = setTimeout(() => {
       unresponsiveTimer = null;
@@ -1186,13 +1666,23 @@ function configureGuest(contents) {
     unresponsiveTimer = null;
     console.log('[guest] Player renderer is responsive again.');
   });
+  contents.on('did-navigate', (event, url) => {
+    lastGuestUrl = url || lastGuestUrl;
+  });
+  contents.on('did-navigate-in-page', (event, url) => {
+    lastGuestUrl = url || lastGuestUrl;
+  });
   contents.on('render-process-gone', (event, details) => {
     console.error('[guest] Player renderer gone:', details.reason, details.exitCode);
     guestLoadStartedAt = 0;
-    const recovering = guestReloadPending
-      || (details.reason !== 'clean-exit' && canRecover('guest'));
-    sendToRenderer('guest:crashed', { ...details, recovering });
     if (isQuitting || details.reason === 'clean-exit') return;
+
+    const recovering = guestResetPending || guestReloadPending || canRecover('guest');
+    sendToRenderer('guest:crashed', { ...details, recovering });
+    if (guestResetPending) {
+      // The renderer is being replaced by the hard-reset path.
+      return;
+    }
     if (Date.now() - guestReloadedAt < 1500) return;
 
     if (guestReloadPending) {
@@ -1203,6 +1693,15 @@ function configureGuest(contents) {
   });
   contents.on('did-finish-load', () => {
     guestLoadStartedAt = 0;
+    guestLastLoadedAt = Date.now();
+    try {
+      lastGuestUrl = contents.getURL() || lastGuestUrl;
+    } catch (error) {
+      // The guest may be tearing down.
+    }
+    const wasRecovering = guestRecoveryStage > 0 || guestReloadPending || guestResetPending;
+    resetGuestRecoveryState();
+    if (wasRecovering) recoveryLog('player is ready again');
     if (SCREENSHOT_PATH || DUMP_DOM_PATH) scheduleDebugCapture();
   });
   contents.on('did-start-loading', () => {
@@ -1604,7 +2103,11 @@ function registerIpc() {
   ipcMain.on('renderer:player-stalled', (event) => {
     if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return;
     if (isQuitting || !guestContents || guestContents.isDestroyed()) return;
-    scheduleHealthCheck('player-stalled', 400, { force: true });
+    scheduleHealthCheck('player-stalled', 250, {
+      force: true,
+      timeout: WAKE_PROBE_TIMEOUT_MS,
+      retries: 0
+    });
   });
 
   handle('settings:get', () => config.get());
@@ -1721,6 +2224,15 @@ function registerIpc() {
     return true;
   });
 
+  handle('app:initial-player-url', () => {
+    const url = pendingGuestUrl || lastGuestUrl;
+    pendingGuestUrl = '';
+    if (typeof url === 'string' && /^https:\/\/music\.youtube\.com(?:\/|$)/i.test(url)) {
+      return url;
+    }
+    return 'https://music.youtube.com/';
+  });
+
   handle('app:info', () => ({
     version: app.getVersion(),
     electron: process.versions.electron,
@@ -1752,10 +2264,12 @@ function registerIpc() {
             paused: lastPlayerState.paused,
             isAd: lastPlayerState.isAd
           }
-        : null
+        : null,
+      playerUrl: lastGuestUrl,
+      recentRecoveryEvents: recoveryLogLines.slice(-40)
     };
     let logs = '';
-    for (const name of ['downloads.log', 'watchdog.log']) {
+    for (const name of ['downloads.log', 'watchdog.log', 'recovery.log']) {
       const candidates = [
         status && status.dir ? path.join(status.dir, name) : '',
         path.join(app.getPath('userData'), 'downloads', name),
@@ -1928,25 +2442,22 @@ function createTray() {
     onHideWindow: hideWindow,
     onReloadWindow: () => {
       if (!mainWindow || mainWindow.isDestroyed()) return;
-      console.warn('[window] Manual reload requested from tray.');
+      recoveryLog('manual window reload requested from tray');
+      preserveGuestUrl();
       lastHeartbeatAt = Date.now();
       try {
         mainWindow.webContents.reload();
       } catch (error) {
-        console.error('[window] Manual reload failed:', error.message);
+        recoveryLog(`manual window reload failed: ${error.message}`);
       }
     },
     onReloadPlayer: () => {
-      if (guestContents && !guestContents.isDestroyed()) {
-        console.warn('[guest] Manual player reload requested from tray.');
-        try {
-          guestContents.reload();
-        } catch (error) {
-          console.error('[guest] Manual player reload failed:', error.message);
-        }
-        return;
-      }
-      sendCommand('reload-player');
+      recoveryLog('manual player reload requested from tray');
+      requestGuestHardReset('manual reload from tray');
+    },
+    onRestartApp: () => {
+      recoveryLog('manual app restart requested from tray');
+      relaunchForRecovery('manual restart from tray', { force: true });
     },
     onCommand: (type) => {
       if (type === 'toggle-lyrics' || type === 'toggle-equalizer'
@@ -1964,6 +2475,8 @@ function bootstrap() {
   config.init();
   app.setAppUserModelId(APP_ID);
   nativeTheme.themeSource = 'dark';
+  trimRecoveryLog();
+  recoveryLog(`app started v${app.getVersion()} (electron ${process.versions.electron})`);
   applyLaunchAtLogin(config.get().launchAtLogin);
   void cleanupStaleAuthProfiles().catch(() => {});
 
@@ -1978,6 +2491,7 @@ function bootstrap() {
   updater.init((payload) => sendToRenderer('update:status', payload));
   createWindow();
   createTray();
+  startIdleMonitor();
 
   desktopIntegration = createDesktopIntegration({
     getWindow: () => mainWindow,
@@ -2001,24 +2515,42 @@ function bootstrap() {
   desktopIntegration.handleLaunchArgs(process.argv);
 
   powerMonitor.on('suspend', () => {
+    systemSuspendedAt = Date.now();
+    markAway();
     clearTimeout(healthCheckTimer);
     healthCheckTimer = null;
+    recoveryLog('system is going to sleep');
   });
   powerMonitor.on('resume', () => {
+    const suspendedFor = systemSuspendedAt ? Date.now() - systemSuspendedAt : 0;
+    systemSuspendedAt = 0;
+    idleSince = 0;
     lastHeartbeatAt = Date.now();
-    // Give the GPU/audio services a moment to come back before probing. If the
-    // window is hidden we defer the check until the user shows it, so playback
-    // is not interrupted unnecessarily.
-    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()) {
-      scheduleHealthCheck('system-resume', 1800, { force: true, timeout: 8000 });
-    }
+    recoveryLog(`system resumed${suspendedFor ? ` after ${Math.round(suspendedFor / 1000)}s` : ''}`);
     nudgeWindow();
+    // Sleep/resume is the most common trigger for a wedged Chromium
+    // compositor. Rebuild the player immediately instead of showing the user
+    // an old frame while the normal heartbeat watchdog slowly catches up.
+    recoverFromWake('system-resume', {
+      awayMs: suspendedFor,
+      hardResetGuest: true,
+      timeout: WAKE_PROBE_TIMEOUT_MS
+    });
+  });
+  powerMonitor.on('lock-screen', () => {
+    markAway();
+    if (!idleSince) idleSince = Date.now();
   });
   powerMonitor.on('unlock-screen', () => {
+    const awayMs = idleSince ? Date.now() - idleSince : 0;
+    idleSince = 0;
     lastHeartbeatAt = Date.now();
-    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()) {
-      scheduleHealthCheck('unlock-screen', 800, { force: true });
-    }
+    recoveryLog(`screen unlocked${awayMs ? ` after ${Math.round(awayMs / 1000)}s` : ''}`);
+    recoverFromWake('unlock-screen', {
+      awayMs,
+      hardResetGuest: true,
+      timeout: WAKE_PROBE_TIMEOUT_MS
+    });
   });
 
   discord = new DiscordPresence((status) => sendToRenderer('discord:status', status));
@@ -2054,8 +2586,13 @@ if (!gotSingleInstanceLock) {
 app.on('before-quit', (event) => {
   if (authQuitCleanupDone) return;
   isQuitting = true;
+  recoveryLog('app is quitting');
   stopHealthWatchdog();
+  stopIdleMonitor();
   stopProcessWatchdog();
+  clearGuestRecoveryCheck();
+  clearTimeout(guestResetTimer);
+  guestResetTimer = null;
   if (boundsTimer) {
     clearTimeout(boundsTimer);
     boundsTimer = null;
