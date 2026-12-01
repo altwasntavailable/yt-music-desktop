@@ -91,22 +91,22 @@ Download **[the latest release](https://github.com/altwasntavailable/yt-music-de
 
 ## Release integrity
 
-Each release publishes `SHA256SUMS.txt` next to the installer and portable build. The examples below use 1.3.2:
+Each release publishes `SHA256SUMS.txt` next to the installer and portable build. The examples below use 1.3.3:
 
 ```powershell
-certutil -hashfile YT-Music-Desktop-Setup-1.3.2.exe SHA256
+certutil -hashfile YT-Music-Desktop-Setup-1.3.3.exe SHA256
 ```
 
-1.3.2 SHA-256 values:
+1.3.3 SHA-256 values:
 
-- Installer: `3cae90b1fa19671c79c067f09291937240008bdf30dc5ae67383a021c2fbd6c5`
-- Portable: `04eeda40377d766494c5f486a30b28de81054245b540036b79102c79a8209e32`
+- Installer: `9beeaa0a648393a0e94f0d9999d57f62298604dbfcec16e39badea84f9d43fdc`
+- Portable: `f748a2df44be502e83599c99df29be23d3145b6686e0a18e94b606237cc88895`
 
 Starting with the automated release workflow, builds also attach GitHub build
 provenance attestations. Verify one with the GitHub CLI:
 
 ```powershell
-gh attestation verify YT-Music-Desktop-Setup-1.3.2.exe --repo altwasntavailable/yt-music-desktop
+gh attestation verify YT-Music-Desktop-Setup-1.3.3.exe --repo altwasntavailable/yt-music-desktop
 ```
 
 Code signing is not configured yet; SmartScreen may warn on first launch. See
