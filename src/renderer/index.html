@@ -372,7 +372,7 @@
                 <div class="setting-row">
                   <div>
                     <div class="setting-label">Audio-only mode</div>
-                    <div class="setting-desc">Hide video and keep the album artwork visible.</div>
+                    <div class="setting-desc">Use the audio stream when possible and cap video bandwidth. Album artwork stays visible.</div>
                   </div>
                   <label class="switch"><input type="checkbox" id="set-audio-only"><span></span></label>
                 </div>
@@ -605,7 +605,10 @@
                     <div class="setting-label">Updates</div>
                     <div class="setting-desc" id="update-status">Check for a newer version.</div>
                   </div>
-                  <button class="btn small" id="btn-check-updates">Check</button>
+                  <div class="update-actions">
+                    <button class="btn small" id="btn-check-updates">Check</button>
+                    <button class="btn small primary" id="btn-download-update" hidden>Download</button>
+                  </div>
                 </div>
                 <button class="btn primary wide" id="btn-install-update" hidden>Restart &amp; install update</button>
                 <div class="setting-row">

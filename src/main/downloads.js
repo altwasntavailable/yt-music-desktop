@@ -267,7 +267,7 @@ function setDir(dir) {
 function parseIndexFile(file, fallbackDir, allowRelative = false) {
   let parsed;
   try {
-    parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    parsed = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
   } catch (error) {
     return [];
   }
@@ -411,7 +411,7 @@ function backupCorruptIndex() {
   const file = indexPath();
   try {
     if (!fs.existsSync(file)) return;
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
     if (!Array.isArray(parsed)) throw new Error('index is not an array');
   } catch (error) {
     try {

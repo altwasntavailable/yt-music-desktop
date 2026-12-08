@@ -84,6 +84,15 @@ app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 app.commandLine.appendSwitch('disable-background-media-suspend');
+// Escape hatch for older GPUs, VMs, and remote-desktop sessions where
+// Chromium's compositor shows a black or flickering window.
+if (process.env.YTMD_DISABLE_GPU === '1') {
+  app.disableHardwareAcceleration();
+}
+// This is a music player. When it is started hidden (Start with Windows) or
+// resumed from the tray, the equalizer's AudioContext must be allowed to run
+// without a fresh user gesture or playback can be silent.
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 // Network-level ad/tracker blocking. The player-level skip in the renderer
 // handles first-party YouTube ads that are served from the content domains.
@@ -114,6 +123,7 @@ const HEARTBEAT_STALE_MS = 45 * 1000;
 const PROBE_TIMEOUT_MS = 5000;
 const RECOVERY_GRACE_MS = 5000;
 const WAKE_QUIET_PERIOD_MS = 15 * 1000;
+const configuredGuests = new WeakSet();
 
 let mainWindow = null;
 let guestContents = null;
@@ -153,6 +163,9 @@ let blockedRequestCount = 0;
 let desktopIntegration = null;
 
 app.setName('YT Music Desktop');
+// Must be set before the app is ready so Windows groups the taskbar entry and
+// attributes toast notifications correctly.
+if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -622,9 +635,47 @@ function checkWake(source) {
   }
 }
 
+function ensureWindowOnScreen() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isFullScreen() || mainWindow.isMaximized()) return;
+
+  let bounds;
+  try {
+    bounds = mainWindow.getBounds();
+  } catch (error) {
+    return;
+  }
+
+  const visible = screen.getAllDisplays().some((display) => {
+    const area = display.workArea;
+    return (
+      bounds.x < area.x + area.width - 80
+      && bounds.x + bounds.width > area.x + 80
+      && bounds.y < area.y + area.height - 60
+      && bounds.y + bounds.height > area.y + 60
+    );
+  });
+  if (visible) return;
+
+  const area = screen.getPrimaryDisplay().workArea;
+  const width = Math.max(320, Math.min(bounds.width, area.width));
+  const height = Math.max(240, Math.min(bounds.height, area.height));
+  try {
+    mainWindow.setBounds({
+      x: Math.round(area.x + Math.max(0, (area.width - width) / 2)),
+      y: Math.round(area.y + Math.max(0, (area.height - height) / 2)),
+      width,
+      height
+    });
+  } catch (error) {
+    // The window may be closing.
+  }
+}
+
 function showWindow() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
+  ensureWindowOnScreen();
   mainWindow.show();
   mainWindow.focus();
   if (tray) tray.setVisible(true);
@@ -801,24 +852,67 @@ function openExternal(url) {
   }
 }
 
-function getWindowBounds(saved) {
-  const width = Math.max(960, Math.min(5000, Math.round(Number(saved.width) || 1280)));
-  const height = Math.max(620, Math.min(3500, Math.round(Number(saved.height) || 820)));
+const MIN_WINDOW_WIDTH = 720;
+const MIN_WINDOW_HEIGHT = 420;
+const DEFAULT_WINDOW_WIDTH = 1280;
+const DEFAULT_WINDOW_HEIGHT = 820;
+
+function displayWorkAreaFor(saved) {
+  const fallback = { x: 0, y: 0, width: DEFAULT_WINDOW_WIDTH, height: DEFAULT_WINDOW_HEIGHT };
+  try {
+    const x = Number(saved && saved.x);
+    const y = Number(saved && saved.y);
+    const display = Number.isFinite(x) && Number.isFinite(y)
+      ? screen.getDisplayNearestPoint({ x: Math.round(x), y: Math.round(y) })
+      : screen.getPrimaryDisplay();
+    if (display && display.workArea && display.workArea.width > 0 && display.workArea.height > 0) {
+      return display.workArea;
+    }
+  } catch (error) {
+    // Fall back to a conservative default when the display API is unavailable.
+  }
+  return fallback;
+}
+
+function getWindowBounds(saved = {}) {
+  const area = displayWorkAreaFor(saved);
+  const maxWidth = Math.max(1, Math.floor(area.width));
+  const maxHeight = Math.max(1, Math.floor(area.height));
+  // Never force a window larger than the screen. High-DPI laptops frequently
+  // expose less than 960x620 DIP once Windows display scaling is applied.
+  const minWidth = Math.min(MIN_WINDOW_WIDTH, maxWidth);
+  const minHeight = Math.min(MIN_WINDOW_HEIGHT, maxHeight);
+  const desiredWidth = Math.round(Number(saved.width) || DEFAULT_WINDOW_WIDTH);
+  const desiredHeight = Math.round(Number(saved.height) || DEFAULT_WINDOW_HEIGHT);
+  const width = Math.max(minWidth, Math.min(maxWidth, Math.min(5000, desiredWidth)));
+  const height = Math.max(minHeight, Math.min(maxHeight, Math.min(3500, desiredHeight)));
+
   const x = saved.x === null || saved.x === undefined ? Number.NaN : Number(saved.x);
   const y = saved.y === null || saved.y === undefined ? Number.NaN : Number(saved.y);
 
   if (Number.isFinite(x) && Number.isFinite(y)) {
     const displays = screen.getAllDisplays();
     const visible = displays.some((display) => {
-      const area = display.workArea;
+      const work = display.workArea;
       return (
-        x < area.x + area.width - 120
-        && x + width > area.x + 120
-        && y < area.y + area.height - 80
-        && y + height > area.y + 60
+        x < work.x + work.width - 120
+        && x + width > work.x + 120
+        && y < work.y + work.height - 80
+        && y + height > work.y + 60
       );
     });
-    if (visible) return { x, y, width, height };
+    if (visible) {
+      // Keep the entire window on the display it was saved on, which also
+      // repairs positions left behind after a monitor or DPI change.
+      const clampedX = Math.min(Math.max(x, area.x), area.x + maxWidth - width);
+      const clampedY = Math.min(Math.max(y, area.y), area.y + maxHeight - height);
+      return {
+        x: Math.round(clampedX),
+        y: Math.round(clampedY),
+        width,
+        height
+      };
+    }
   }
 
   return { width, height };
@@ -1099,6 +1193,11 @@ function configureAuthWindow(child) {
 
 function configureGuest(contents) {
   guestContents = contents;
+  // did-attach-webview can fire again for a reattached guest. Registering the
+  // same listeners twice leaks them and eventually trips Node's warning.
+  if (configuredGuests.has(contents)) return;
+  configuredGuests.add(contents);
+
   let unresponsiveTimer = null;
   contents.session.setUserAgent(USER_AGENT, 'en-US,en');
   contents.setAudioMuted(false);
@@ -1175,9 +1274,14 @@ function configureGuest(contents) {
   contents.on('unresponsive', () => {
     console.warn('[guest] Player renderer is unresponsive.');
     clearTimeout(unresponsiveTimer);
-    unresponsiveTimer = setTimeout(() => {
+    unresponsiveTimer = setTimeout(async () => {
       unresponsiveTimer = null;
       if (isQuitting || contents.isDestroyed()) return;
+      // "unresponsive" can also be a slow GC, disk, or page parse. Probe
+      // before throwing away playback and re-downloading the whole page.
+      if (contents.isLoading()) return;
+      const alive = await probeContentsWithRetry(contents, 5000);
+      if (alive || isQuitting || contents.isDestroyed()) return;
       restartGuestRenderer('unresponsive');
     }, RECOVERY_GRACE_MS);
   });
@@ -1224,8 +1328,8 @@ function createWindow() {
 
   mainWindow = new BrowserWindow({
     ...bounds,
-    minWidth: 960,
-    minHeight: 620,
+    minWidth: Math.min(MIN_WINDOW_WIDTH, bounds.width),
+    minHeight: Math.min(MIN_WINDOW_HEIGHT, bounds.height),
     show: false,
     frame: false,
     backgroundColor: '#030303',
@@ -1295,9 +1399,15 @@ function createWindow() {
     if (IS_DEV && mainWindow.webContents.isDevToolsOpened()) return;
     console.warn('[window] Chrome renderer is unresponsive.');
     clearTimeout(windowUnresponsiveTimer);
-    windowUnresponsiveTimer = setTimeout(() => {
+    windowUnresponsiveTimer = setTimeout(async () => {
       windowUnresponsiveTimer = null;
       if (isQuitting || !deliverableWindow()) return;
+      if (mainWindow.webContents.isLoading()) return;
+      const alive = await probeContentsWithRetry(mainWindow.webContents, 5000);
+      if (alive || isQuitting || !deliverableWindow()) {
+        if (alive) lastHeartbeatAt = Date.now();
+        return;
+      }
       console.warn('[window] Chrome renderer stayed unresponsive; restarting it.');
       restartMainRenderer('unresponsive');
     }, RECOVERY_GRACE_MS);
@@ -1682,6 +1792,7 @@ function registerIpc() {
 
   handle('updater:status', () => updater.getStatus());
   handle('updater:check', () => updater.check(true));
+  handle('updater:download', () => updater.download());
   handle('updater:install', () => updater.quitAndInstall());
 
   handle('window:minimize', () => {
@@ -1875,11 +1986,18 @@ function scheduleDebugCapture() {
           const md = navigator.mediaSession && navigator.mediaSession.metadata;
           const songVideo = document.querySelector('#song-video');
           const songImage = document.querySelector('#song-image');
+          const moviePlayer = document.querySelector('#movie_player');
+          const avToggle = document.querySelector('ytmusic-av-toggle');
           return {
             url: location.href,
             title: document.title,
             bodyClass: document.body.className,
             audioOnlyClass: document.documentElement.classList.contains('ytm-audio-only'),
+            playbackMode: avToggle ? avToggle.getAttribute('playback-mode') : null,
+            quality: moviePlayer && typeof moviePlayer.getPlaybackQuality === 'function'
+              ? moviePlayer.getPlaybackQuality()
+              : null,
+            qualityRangeSupported: Boolean(moviePlayer && typeof moviePlayer.setPlaybackQualityRange === 'function'),
             songVideoDisplay: songVideo ? getComputedStyle(songVideo).display : null,
             songImageDisplay: songImage ? getComputedStyle(songImage).display : null,
             mediaSession: md ? { title: md.title, artist: md.artist, album: md.album, artwork: md.artwork } : null,
@@ -1962,7 +2080,6 @@ function createTray() {
 
 function bootstrap() {
   config.init();
-  app.setAppUserModelId(APP_ID);
   nativeTheme.themeSource = 'dark';
   applyLaunchAtLogin(config.get().launchAtLogin);
   void cleanupStaleAuthProfiles().catch(() => {});
@@ -1999,6 +2116,12 @@ function bootstrap() {
     }
   });
   desktopIntegration.handleLaunchArgs(process.argv);
+
+  // Monitors can be unplugged or the display scale can change while the app
+  // sits in the tray. Keep the window reachable instead of restoring it to a
+  // coordinate that no longer exists.
+  screen.on('display-removed', ensureWindowOnScreen);
+  screen.on('display-metrics-changed', ensureWindowOnScreen);
 
   powerMonitor.on('suspend', () => {
     clearTimeout(healthCheckTimer);

@@ -79,6 +79,7 @@ contextBridge.exposeInMainWorld('desktop', {
   updater: {
     getStatus: () => ipcRenderer.invoke('updater:status'),
     check: () => ipcRenderer.invoke('updater:check'),
+    download: () => ipcRenderer.invoke('updater:download'),
     install: () => ipcRenderer.invoke('updater:install'),
     onStatus: (callback) => subscribe('update:status', callback)
   }

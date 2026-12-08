@@ -908,6 +908,13 @@ async function startBrowserAuth({ onStatus, onImported } = {}) {
       '--test-type',
       '--no-first-run',
       '--no-default-browser-check',
+      // Do not let a single sign-in window start component updates, syncing,
+      // or extension traffic in the background.
+      '--disable-background-networking',
+      '--disable-component-update',
+      '--disable-sync',
+      '--disable-extensions',
+      '--no-service-autorun',
       '--new-window',
       AUTH_URL
     ], {
@@ -1179,8 +1186,10 @@ async function importBrowserSessionFromSource(source, { onStatus, onImported } =
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-background-networking',
+      '--disable-component-update',
       '--disable-sync',
       '--disable-extensions',
+      '--no-service-autorun',
       'about:blank'
     ], {
       detached: false,

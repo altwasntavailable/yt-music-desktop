@@ -10,7 +10,7 @@
  */
 
 const BASE_URL = 'https://lrclib.net';
-const USER_AGENT = 'YT Music Desktop v1.0.0 (https://github.com/local/yt-music-desktop)';
+const USER_AGENT = 'YT Music Desktop (https://github.com/altwasntavailable/yt-music-desktop)';
 const REQUEST_GAP_MS = 260;
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const NEGATIVE_CACHE_TTL_MS = 10 * 60 * 1000;

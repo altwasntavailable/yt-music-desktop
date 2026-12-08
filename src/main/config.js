@@ -147,8 +147,8 @@ function sanitize(input) {
     return Number.isFinite(number) ? Math.round(number) : null;
   };
   merged.window = {
-    width: Math.round(clampNumber(win.width, 960, 5000, DEFAULTS.window.width)),
-    height: Math.round(clampNumber(win.height, 620, 3500, DEFAULTS.window.height)),
+    width: Math.round(clampNumber(win.width, 720, 5000, DEFAULTS.window.width)),
+    height: Math.round(clampNumber(win.height, 420, 3500, DEFAULTS.window.height)),
     x: optionalCoordinate(win.x),
     y: optionalCoordinate(win.y),
     maximized: Boolean(win.maximized)
@@ -163,7 +163,7 @@ function init() {
   filePath = path.join(app.getPath('userData'), 'config.json');
 
   try {
-    const raw = fs.readFileSync(filePath, 'utf8');
+    const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
     data = sanitize(JSON.parse(raw));
   } catch (error) {
     if (error && error.code !== 'ENOENT') {

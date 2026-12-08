@@ -100,6 +100,7 @@ const sleepTimerBtn = $('#btn-sleep-timer');
 const sleepTimerStatus = $('#sleep-timer-status');
 const updateStatusEl = $('#update-status');
 const checkUpdatesBtn = $('#btn-check-updates');
+const downloadUpdateBtn = $('#btn-download-update');
 const installUpdateBtn = $('#btn-install-update');
 
 const DEFAULT_SETTINGS = {
@@ -209,9 +210,7 @@ const AUDIO_ONLY_CSS = `
   html.ytm-block-ads .ytp-ad-overlay-slot,
   html.ytm-block-ads ytmusic-player-bar .advertisement,
   html.ytm-block-ads ytmusic-player-bar [aria-label*="Sponsored" i],
-  html.ytm-block-ads ytmusic-mealbar-promo-renderer,
-  html.ytm-block-ads tp-yt-paper-dialog:has(ytmusic-mealbar-promo-renderer),
-  html.ytm-block-ads:has(ytmusic-mealbar-promo-renderer) tp-yt-iron-overlay-backdrop {
+  html.ytm-block-ads ytmusic-mealbar-promo-renderer {
     display: none !important;
   }
   ::-webkit-scrollbar {
@@ -449,15 +448,55 @@ const PLAYLIST_STATE_JS = `
 const ENFORCE_AUDIO_ONLY_JS = `
   (() => {
     if (!document.documentElement.classList.contains('ytm-audio-only')) return false;
+
     const toggle = document.querySelector('ytmusic-av-toggle');
-    if (!toggle) return false;
-    if (toggle.getAttribute('is-audio-playback-mode-selected') === 'true') return true;
-    const button = toggle.querySelector('button.song-button');
-    if (!button || button.getAttribute('aria-pressed') === 'true') return true;
-    const now = Date.now();
-    if (window.__ytmAudioOnlyClickAt && now - window.__ytmAudioOnlyClickAt < 5000) return false;
-    window.__ytmAudioOnlyClickAt = now;
-    button.click();
+    if (toggle) {
+      // YouTube Music marks the active mode with the playback-mode attribute.
+      // The old code only looked for one internal flag and blindly re-clicked
+      // the Song button whenever that flag was missing. On builds where the
+      // flag is named differently that restarted the audio stream every few
+      // seconds, which both wasted bandwidth and caused playback glitches.
+      const mode = String(toggle.getAttribute('playback-mode') || '').toUpperCase();
+      const audioSelected = mode === 'AUDIO'
+        || mode === 'ATV_PREFERRED'
+        || toggle.getAttribute('is-audio-playback-mode-selected') === 'true';
+      const videoSelected = mode === 'VIDEO'
+        || mode === 'OMV_PREFERRED'
+        || toggle.getAttribute('is-video-playback-mode-selected') === 'true';
+      const toggleDisabled = toggle.hasAttribute('toggle-disabled');
+
+      if (!toggleDisabled && !audioSelected && videoSelected) {
+        const button = toggle.querySelector(
+          'button.song-button, #song-button, button[aria-label*="Song" i], button[aria-label*="audio" i]'
+        );
+        const now = Date.now();
+        if (button
+          && button.getAttribute('aria-pressed') !== 'true'
+          && (!window.__ytmAudioOnlyClickAt || now - window.__ytmAudioOnlyClickAt > 15000)) {
+          window.__ytmAudioOnlyClickAt = now;
+          button.click();
+        }
+      }
+    }
+
+    // Even when YouTube Music keeps a music video in video mode, never let it
+    // stream 1080p in the background. The tiny quality is plenty for a hidden
+    // or poster-sized video and cuts video bandwidth by an order of magnitude.
+    const player = document.querySelector('#movie_player');
+    if (player) {
+      let videoId = '';
+      try { videoId = new URL(location.href).searchParams.get('v') || ''; } catch (error) {}
+      const qualityKey = videoId || 'default';
+      if (window.__ytmAudioQualityKey !== qualityKey) {
+        try {
+          if (typeof player.setPlaybackQualityRange === 'function') {
+            player.setPlaybackQualityRange('tiny', 'tiny');
+            window.__ytmAudioQualityKey = qualityKey;
+          }
+        } catch (error) {}
+      }
+    }
+
     return true;
   })()
 `;
@@ -481,6 +520,7 @@ const SKIP_AD_JS = `
       window.__ytmAdWasMuted = false;
       window.__ytmAdRate = false;
       window.__ytmAdPrevRate = null;
+      window.__ytmAdSeeked = false;
       return false;
     }
 
@@ -524,12 +564,15 @@ const SKIP_AD_JS = `
         }
         video.playbackRate = 16;
       } catch (error) {}
-      if (Number.isFinite(video.duration) && video.duration > 0) {
+      if (!window.__ytmAdSeeked && Number.isFinite(video.duration) && video.duration > 0) {
         try {
+          window.__ytmAdSeeked = true;
           video.currentTime = Math.max(0, video.duration - 0.1);
           console.log('[YTMD] ad-skip seek');
           return 'seek';
-        } catch (error) {}
+        } catch (error) {
+          window.__ytmAdSeeked = false;
+        }
       }
     }
 
@@ -1122,6 +1165,8 @@ function wakeUpPlayer() {
   } catch (error) {}
 
   if (state.guestReady) applyEq();
+  if (state.drawer === 'lyrics' && !document.hidden) prepareLyricsForDrawer();
+  else if (state.drawer === 'downloads' && !document.hidden) renderDownloads();
 
   clearTimeout(state.wakeTimer);
   state.wakeTimer = setTimeout(() => {
@@ -1369,7 +1414,7 @@ function openDrawer(name) {
   $$('.drawer-panel').forEach((panel) => panel.classList.toggle('active', panel.id === `panel-${name}`));
 
   if (name === 'lyrics') {
-    renderLyrics();
+    prepareLyricsForDrawer();
     updateOffsetUI();
     if (state.lyrics.mode === 'synced') {
       updateActiveLine(state.player.currentTime - state.lyrics.offset);
@@ -1565,10 +1610,26 @@ async function injectGuestCss() {
 function applyAudioOnly() {
   if (!state.guestReady) return;
   const enabled = Boolean(state.settings && state.settings.audioOnly);
-  webview.executeJavaScript(
-    `document.documentElement.classList.toggle('ytm-audio-only', ${enabled});`,
-    false
-  ).then(() => {
+  const script = `(() => {
+    document.documentElement.classList.toggle('ytm-audio-only', ${enabled});
+    if (!${enabled}) {
+      const player = document.querySelector('#movie_player');
+      if (player) {
+        try {
+          if (typeof player.setPlaybackQualityRange === 'function') {
+            player.setPlaybackQualityRange('default', 'default');
+          }
+          if (typeof player.setPlaybackQuality === 'function') {
+            player.setPlaybackQuality('default');
+          }
+        } catch (error) {}
+      }
+      window.__ytmAudioOnlyClickAt = 0;
+      window.__ytmAudioQualityKey = '';
+    }
+    return true;
+  })()`;
+  webview.executeJavaScript(script, false).then(() => {
     if (enabled) enforceAudioOnly();
   }).catch(() => {});
 }
@@ -1590,6 +1651,7 @@ function applyAdBlock() {
       window.__ytmAdWasMuted = false;
       window.__ytmAdRate = false;
       window.__ytmAdPrevRate = null;
+      window.__ytmAdSeeked = false;
     }
     return true;
   })()`;
@@ -1888,9 +1950,10 @@ function handlePlayerState(raw) {
   if (trackKey !== state.trackKey) {
     state.trackKey = trackKey;
     state.userScrolledUntil = 0;
+    const lyricsOpen = state.drawer === 'lyrics' && !document.hidden;
     state.lyrics = {
       ...state.lyrics,
-      status: 'loading',
+      status: lyricsOpen ? 'loading' : 'idle',
       mode: null,
       lines: [],
       plain: '',
@@ -1902,10 +1965,52 @@ function handlePlayerState(raw) {
     renderLyrics();
     lyricsScroll.scrollTop = 0;
     enforceAudioOnly();
-    scheduleLyricsFetch();
+    // Lyrics are the only background request this panel needs. Fetching them
+    // for every track while the drawer is closed burns data for nothing.
+    if (lyricsOpen) scheduleLyricsFetch();
   } else if (state.lyrics.mode === 'synced' && state.lyrics.lines.length) {
     updateActiveLine(player.currentTime - state.lyrics.offset);
   }
+}
+
+function currentLyricsPlayer() {
+  return state.local.item ? localPlayerSnapshot() : state.player;
+}
+
+function prepareLyricsForDrawer() {
+  const player = currentLyricsPlayer();
+  updateNowPlaying(player);
+
+  if (!player || !player.title || player.isAd) {
+    renderLyrics();
+    return;
+  }
+
+  // The window may be hidden in the tray while this panel stays open. Do not
+  // keep fetching lyrics and cover art for tracks nobody is looking at.
+  if (document.hidden) {
+    renderLyrics();
+    return;
+  }
+
+  const needsFetch = state.lyrics.status === 'idle'
+    || state.lyrics.status === 'ad'
+    || state.lyrics.key !== state.trackKey;
+  if (!needsFetch) return;
+
+  state.lyrics = {
+    ...state.lyrics,
+    status: 'loading',
+    mode: null,
+    lines: [],
+    plain: '',
+    activeIndex: -1,
+    error: '',
+    key: state.trackKey,
+    requestId: state.lyrics.requestId + 1
+  };
+  scheduleLyricsFetch();
+  renderLyrics();
 }
 
 function scheduleLyricsFetch() {
@@ -1936,11 +2041,16 @@ function updateNowPlaying(player) {
     lyricsArtist.textContent = 'Play a song to see lyrics';
   }
 
-  let artwork = player && player.artwork ? player.artwork : '';
-  if (!artwork && player && player.videoId) {
-    artwork = `https://i.ytimg.com/vi/${encodeURIComponent(player.videoId)}/hqdefault.jpg`;
+  // The artwork image lives inside the lyrics drawer. Loading a remote cover
+  // for every track while the drawer is closed - or while the window is hidden
+  // in the tray - is an easy way to waste data.
+  if (state.drawer === 'lyrics' && !document.hidden) {
+    let artwork = player && player.artwork ? player.artwork : '';
+    if (!artwork && player && player.videoId) {
+      artwork = `https://i.ytimg.com/vi/${encodeURIComponent(player.videoId)}/hqdefault.jpg`;
+    }
+    setLyricsArtwork(artwork);
   }
-  setLyricsArtwork(artwork);
 }
 
 function setLyricsArtwork(url) {
@@ -1987,7 +2097,7 @@ async function fetchLyricsForCurrentTrack(force = false) {
   clearTimeout(state.lyricsFetchTimer);
   state.lyricsFetchTimer = null;
 
-  const player = state.player;
+  const player = currentLyricsPlayer();
   if (!player.title || player.isAd) {
     state.lyrics = {
       ...state.lyrics,
@@ -3074,6 +3184,12 @@ function renderDownloads() {
   }
 
   if (!downloadsList) return;
+  // Building the list loads remote cover thumbnails for every saved track.
+  // Defer that work until the Offline panel is actually visible.
+  if (state.drawer !== 'downloads' || document.hidden) {
+    downloadsList.textContent = '';
+    return;
+  }
   downloadsList.textContent = '';
 
   if (downloadsEmpty) {
@@ -3831,6 +3947,35 @@ function loadLocalItem(item) {
   state.local.item = item;
   state.local.startedAt = Date.now();
   state.local.playing = false;
+
+  // Offline playback is a different track source. Give lyrics their own key so
+  // opening the panel does not show the paused online track or fetch its words.
+  const localKey = [
+    'local',
+    item.title || '',
+    item.artist || '',
+    item.id || '',
+    Math.round(Number(item.duration) || 0)
+  ].join('|');
+  if (state.trackKey !== localKey) {
+    state.trackKey = localKey;
+    const lyricsOpen = state.drawer === 'lyrics' && !document.hidden;
+    state.lyrics = {
+      ...state.lyrics,
+      status: lyricsOpen ? 'loading' : 'idle',
+      mode: null,
+      lines: [],
+      plain: '',
+      activeIndex: -1,
+      error: '',
+      key: localKey,
+      requestId: state.lyrics.requestId + 1
+    };
+    renderLyrics();
+    lyricsScroll.scrollTop = 0;
+    if (lyricsOpen) scheduleLyricsFetch();
+  }
+
   localPlayer.hidden = false;
   lpTitle.textContent = item.title || 'Offline track';
   lpArtist.textContent = item.artist || 'Playing from downloads';
@@ -3908,6 +4053,20 @@ function stopLocalPlayback(silent) {
   state.local.startedAt = 0;
   state.local.queue = [];
   state.local.index = -1;
+  // Let the next online poll rebuild the lyrics key from the actual track.
+  state.trackKey = '';
+  state.lyrics = {
+    ...state.lyrics,
+    status: 'idle',
+    mode: null,
+    lines: [],
+    plain: '',
+    activeIndex: -1,
+    error: '',
+    key: '',
+    requestId: state.lyrics.requestId + 1
+  };
+  renderLyrics();
   try {
     localAudio.pause();
     localAudio.removeAttribute('src');
@@ -4248,6 +4407,12 @@ function bindDownloads() {
   localAudio.addEventListener('error', () => {
     if (state.local.item) toast('Could not read the offline file.');
   });
+  if (lpArt) {
+    lpArt.addEventListener('error', () => {
+      lpArt.hidden = true;
+      if (lpArtFallback) lpArtFallback.hidden = false;
+    });
+  }
 
   lpPlay.addEventListener('click', toggleLocalPlayback);
   $('#lp-close').addEventListener('click', () => stopLocalPlayback(false));
@@ -4277,12 +4442,27 @@ async function loadUpdaterStatus() {
       setUpdaterText(status.portable
         ? 'Portable builds update by downloading a newer portable executable from GitHub Releases.'
         : 'Automatic updates are only available in the installed build.');
+      if (downloadUpdateBtn) downloadUpdateBtn.hidden = true;
+      if (installUpdateBtn) installUpdateBtn.hidden = true;
+    } else if (status.downloading) {
+      setUpdaterText('Downloading update…');
+      if (downloadUpdateBtn) downloadUpdateBtn.hidden = true;
       if (installUpdateBtn) installUpdateBtn.hidden = true;
     } else if (status.downloaded) {
       setUpdaterText(`Update ${status.downloaded === true ? '' : `v${status.downloaded} `}ready. Restart to install.`.replace(/\s+/g, ' '));
+      if (downloadUpdateBtn) downloadUpdateBtn.hidden = true;
       if (installUpdateBtn) installUpdateBtn.hidden = false;
+    } else if (status.available) {
+      setUpdaterText(`Update ${status.available.version ? `v${status.available.version} ` : ''}available. Download it when you are ready.`.replace(/\s+/g, ' '));
+      if (downloadUpdateBtn) {
+        downloadUpdateBtn.hidden = false;
+        downloadUpdateBtn.disabled = false;
+        downloadUpdateBtn.textContent = 'Download';
+      }
+      if (installUpdateBtn) installUpdateBtn.hidden = true;
     } else {
       setUpdaterText('Check for a newer version.');
+      if (downloadUpdateBtn) downloadUpdateBtn.hidden = true;
       if (installUpdateBtn) installUpdateBtn.hidden = true;
     }
   } catch (error) {
@@ -4293,32 +4473,71 @@ async function loadUpdaterStatus() {
 function applyUpdaterStatus(event) {
   if (!event || !event.status) return;
   state.updateStatus = { ...(state.updateStatus || {}), ...event };
+  if (event.status === 'available') {
+    state.updateStatus.available = { version: event.version || true };
+  }
+  if (event.status === 'downloaded' || event.status === 'current') {
+    state.updateStatus.available = null;
+  }
   if (checkUpdatesBtn) checkUpdatesBtn.disabled = false;
 
   switch (event.status) {
     case 'checking':
       setUpdaterText('Checking for updates…');
       if (checkUpdatesBtn) checkUpdatesBtn.disabled = true;
+      if (downloadUpdateBtn) downloadUpdateBtn.hidden = true;
       break;
     case 'available':
-      setUpdaterText(`Update ${event.version ? `v${event.version}` : ''} found. Downloading…`);
+      if (state.updateStatus.downloaded) {
+        setUpdaterText(`Update ${event.version ? `v${event.version} ` : ''}is already downloaded. Restart to install.`.replace(/\s+/g, ' '));
+        if (downloadUpdateBtn) downloadUpdateBtn.hidden = true;
+        if (installUpdateBtn) installUpdateBtn.hidden = false;
+        break;
+      }
+      setUpdaterText(`Update ${event.version ? `v${event.version} ` : ''}found. Click Download to get it.`.replace(/\s+/g, ' '));
+      if (downloadUpdateBtn) {
+        downloadUpdateBtn.hidden = false;
+        downloadUpdateBtn.disabled = false;
+        downloadUpdateBtn.textContent = 'Download';
+      }
+      if (installUpdateBtn) installUpdateBtn.hidden = true;
       break;
     case 'downloading':
       setUpdaterText(`Downloading update… ${Math.round(event.percent || 0)}%`);
+      if (downloadUpdateBtn) downloadUpdateBtn.hidden = true;
       break;
     case 'downloaded':
+      state.updateStatus.downloaded = event.version || true;
       setUpdaterText(`Update ${event.version ? `v${event.version}` : ''} ready. Restart to install.`);
+      if (downloadUpdateBtn) downloadUpdateBtn.hidden = true;
       if (installUpdateBtn) installUpdateBtn.hidden = false;
       toast('Update ready to install.', 8000);
       break;
     case 'current':
+      if (state.updateStatus.downloaded) {
+        setUpdaterText(`Update ready. Restart to install.`);
+        if (downloadUpdateBtn) downloadUpdateBtn.hidden = true;
+        if (installUpdateBtn) installUpdateBtn.hidden = false;
+        break;
+      }
       setUpdaterText(`You're up to date${event.version ? ` (v${event.version})` : ''}.`);
+      if (downloadUpdateBtn) downloadUpdateBtn.hidden = true;
+      if (installUpdateBtn) installUpdateBtn.hidden = true;
       break;
     case 'error':
       setUpdaterText(event.message || 'Update check failed.');
+      if (downloadUpdateBtn) {
+        const available = state.updateStatus && state.updateStatus.available;
+        downloadUpdateBtn.hidden = !available;
+        downloadUpdateBtn.disabled = false;
+        downloadUpdateBtn.textContent = 'Download';
+      }
+      if (installUpdateBtn) installUpdateBtn.hidden = true;
       break;
     case 'dev':
       setUpdaterText(event.message || 'Updates are only available in the installed build.');
+      if (downloadUpdateBtn) downloadUpdateBtn.hidden = true;
+      if (installUpdateBtn) installUpdateBtn.hidden = true;
       break;
     default:
       break;
@@ -4333,6 +4552,22 @@ function bindUpdater() {
       setUpdaterText('Checking for updates…');
       await desktop.updater.check().catch(() => {});
       checkUpdatesBtn.disabled = false;
+    });
+  }
+  if (downloadUpdateBtn) {
+    downloadUpdateBtn.addEventListener('click', async () => {
+      downloadUpdateBtn.disabled = true;
+      downloadUpdateBtn.hidden = true;
+      setUpdaterText('Starting update download…');
+      const result = await desktop.updater.download().catch(() => null);
+      if (!result || !result.ok) {
+        downloadUpdateBtn.hidden = false;
+        downloadUpdateBtn.disabled = false;
+        downloadUpdateBtn.textContent = 'Download';
+        if (result && result.reason === 'no-update') {
+          setUpdaterText('No update is ready to download. Check again.');
+        }
+      }
     });
   }
   if (installUpdateBtn) {

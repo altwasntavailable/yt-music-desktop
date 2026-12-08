@@ -1565,6 +1565,30 @@ button {
   }
 }
 
+/* High-DPI laptops and small Windows tablets expose far fewer CSS pixels
+   than their physical resolution suggests. Keep the chrome usable there. */
+@media (max-width: 900px) {
+  :root {
+    --drawer-width: 320px;
+  }
+
+  .brand-name {
+    display: none;
+  }
+
+  .now-playing {
+    padding: 0 8px;
+  }
+
+  .setting-desc {
+    max-width: 165px;
+  }
+
+  .window-btn {
+    width: 42px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -1930,6 +1954,7 @@ button {
 .downloads-head-actions,
 .downloads-tool-actions,
 .diagnostics-actions,
+.update-actions,
 .sleep-timer-controls,
 .download-modal-actions {
   display: flex;
@@ -2205,5 +2230,20 @@ button {
 @media (max-width: 1120px) {
   .download-format-options {
     grid-template-columns: 1fr 1fr;
+  }
+}
+
+/* Keep the short-screen rule last so it wins over the panel base padding. */
+@media (max-height: 560px) {
+  .settings-hero,
+  .downloads-head,
+  .eq-head {
+    padding-top: 10px;
+    padding-bottom: 8px;
+  }
+
+  .lyrics-head {
+    padding-top: 10px;
+    padding-bottom: 6px;
   }
 }

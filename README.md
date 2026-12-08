@@ -66,7 +66,7 @@ Download **[the latest release](https://github.com/altwasntavailable/yt-music-de
 - **No "Still watching?" interruptions** — automatically dismisses YouTube's “Still watching?” / “Video paused” prompt and resumes playback.
 - **Your real YouTube Music library** — sign in with Google and use your playlists, liked songs, home feed, search, radio, and queue.
 - **Browser-based sign-in** - Google blocks embedded sign-in. The app can import the Google session already signed in to Chrome, Edge, Brave, or Vivaldi, or open a real browser window for sign-in.
-- **Audio-only mode** — hides video and keeps album artwork on screen.
+- **Audio-only mode** — uses YouTube Music's audio player and caps data use for music videos, while keeping album artwork on screen.
 - **SponsorBlock** — skips community-submitted sponsor reads, intros, outros, and non-music sections using the public SponsorBlock database.
 - **Lyrics panel** — time-synced lyrics from [LRCLIB](https://lrclib.net), with plain-text fallback and a button to open YouTube Music's own lyrics.
 - **10-band equalizer** — presets, preamp, and custom bands applied live through Web Audio.
@@ -76,7 +76,7 @@ Download **[the latest release](https://github.com/altwasntavailable/yt-music-de
 - **Automatic crash recovery** — recovers the UI or player renderer if Chromium freezes; a separate watchdog process restarts the app if its main process stops responding.
 - **Playback extras** — speed control (0.5×–2×), fade transitions, and automatic volume normalization; the speed setting also applies to offline playback.
 - **Diagnostics** — copy app/tool/download status and recent logs, or open the app data and download folders. Nothing is uploaded.
-- **Automatic updates** — installed builds check for updates on startup and every six hours; a downloaded update remains visible when you reopen Settings.
+- **Automatic update checks** — installed builds check for updates at startup and once a day; the installer downloads only when you click **Download**.
 
 ## Security and privacy
 
@@ -233,7 +233,7 @@ Each download is saved as `Artist - Title.ext`, so the file name matches the tra
 
 ## Automatic updates
 
-Installed builds check for updates 20 seconds after launch and then every six hours. Open **Settings → About → Updates** to check manually. When an update finishes downloading, a **Restart & install update** button appears, and it stays visible after closing and reopening Settings until you install it. Portable builds do not self-update; download a newer portable executable from the releases page.
+Installed builds check for updates a minute after launch and then once a day. Open **Settings → About → Updates** to check manually. When an update is found, click **Download** to fetch it; the app never pulls the installer down in the background. When it finishes, a **Restart & install update** button appears and stays visible after closing and reopening Settings until you install it. Portable builds do not self-update; download a newer portable executable from the releases page.
 
 To publish updates, set the `build.publish` fields in `package.json` to your GitHub repository (owner/repo), then build with `npm run dist` and upload the generated installer, blockmap, and `latest.yml` to a release. This repository is configured for `altwasntavailable/yt-music-desktop`. For a generic HTTPS host instead, launch the app with `YTMD_UPDATE_URL=https://your-host/updates/`; the variable is read at runtime. Only HTTPS feed URLs are accepted (plain HTTP is allowed for localhost). In development, update checks are disabled because there is no installed `app-update.yml`.
 
@@ -352,7 +352,7 @@ packaging/winget/            Winget manifest for package-manager installs
 - In-app `yt-dlp` updates are available only for the app-managed Windows copy. External copies must be updated with their package manager.
 - Taskbar thumbnail buttons, jump lists, and Start with Windows are Windows-only. Start with Windows is applied by installed builds, not unpacked development runs.
 - Offline downloads and ad/skip features may conflict with YouTube's Terms of Service. Use them at your own discretion.
-- Audio-only mode hides video visually. For music-video tracks, YouTube may still stream video data in the background.
+- Audio-only mode switches YouTube Music to its audio player when possible. If a music video cannot be switched, the app caps the video stream to the lowest quality so it does not consume full HD bandwidth in the background.
 - The lyrics fallback is LRCLIB; coverage depends on their database. The **YT Music lyrics** button uses the site's own lyrics when available.
 - Ad blocking is best-effort. YouTube can change how ads are delivered at any time, so some ads may still appear. Blocking ads may conflict with YouTube's Terms of Service.
 - Browser sign-in requires Chrome, Edge, Brave, or Vivaldi for automatic session import. Edge is included with Windows. The app never sees your password. If you choose to import an existing session, the app reads a temporary copy of the browser's cookie database and imports only Google/YouTube cookies; the real browser profile is not modified.
@@ -364,6 +364,9 @@ packaging/winget/            Winget manifest for package-manager installs
 
 **The window is blank or shows a load error**
 Check your internet connection and click **Try again**. The app loads `music.youtube.com` in an embedded Chromium view. If you are offline or the page will not load, click **Offline library** on the error screen to play downloaded tracks.
+
+**The window is black, flickers, or the app is very slow to draw**
+Some older GPUs, virtual machines, and remote-desktop sessions have Chromium compositor bugs. Quit the app and launch it once with the environment variable `YTMD_DISABLE_GPU=1` (or the command-line switch `--disable-gpu`). This turns off hardware acceleration and is slower for video, but it fixes a blank window on affected systems.
 
 **The app was left in the background and seems frozen**
 The app watches both renderers and automatically restarts them if Chromium stops responding, including after the system wakes from sleep. A separate watchdog process also restarts the app if its main process hangs. If you need to force it manually, use **Reload window** or **Reload player** from the tray menu, or press `Ctrl+R` to reload the player and `Ctrl+Shift+R` to reload the app window. Watchdog restarts are logged to `watchdog.log` in the app’s user-data folder.
