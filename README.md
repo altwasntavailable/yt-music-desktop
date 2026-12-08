@@ -41,8 +41,8 @@ Unofficial. Not affiliated with YouTube or Google.
 
 Download **[the latest release](https://github.com/altwasntavailable/yt-music-desktop/releases/latest)**.
 
-- **Installer:** [YT-Music-Desktop-Setup-1.3.3.exe](https://github.com/altwasntavailable/yt-music-desktop/releases/latest/download/YT-Music-Desktop-Setup-1.3.3.exe)
-- **Portable:** [YT-Music-Desktop-Portable-1.3.3.exe](https://github.com/altwasntavailable/yt-music-desktop/releases/latest/download/YT-Music-Desktop-Portable-1.3.3.exe)
+- **Installer:** [YT-Music-Desktop-Setup-1.3.2.exe](https://github.com/altwasntavailable/yt-music-desktop/releases/latest/download/YT-Music-Desktop-Setup-1.3.2.exe)
+- **Portable:** [YT-Music-Desktop-Portable-1.3.2.exe](https://github.com/altwasntavailable/yt-music-desktop/releases/latest/download/YT-Music-Desktop-Portable-1.3.2.exe)
 - **All releases:** https://github.com/altwasntavailable/yt-music-desktop/releases
 - **Verify:** compare each downloaded file with `SHA256SUMS.txt` from the same release.
 - **Winget:** manifest prepared in [`packaging/winget`](packaging/winget); submission to the Winget repository is pending.
@@ -73,7 +73,7 @@ Download **[the latest release](https://github.com/altwasntavailable/yt-music-de
 - **Discord Rich Presence** — one click to connect; shows the current song on your Discord profile.
 - **System tray** — closing the window keeps the music playing; control playback and panels from the tray.
 - **Windows desktop integration** - taskbar thumbnail buttons, jump-list actions and recent downloads, taskbar download progress and completion/error overlays, and optional track notifications while hidden.
-- **Automatic crash recovery** - rebuilds the player immediately after sleep, unlock, or long idle; recovers the UI or player renderer if Chromium freezes; and restarts itself if a renderer cannot recover. A separate watchdog process handles main-process hangs.
+- **Automatic crash recovery** — recovers the UI or player renderer if Chromium freezes; a separate watchdog process restarts the app if its main process stops responding.
 - **Playback extras** — speed control (0.5×–2×), fade transitions, and automatic volume normalization; the speed setting also applies to offline playback.
 - **Diagnostics** — copy app/tool/download status and recent logs, or open the app data and download folders. Nothing is uploaded.
 - **Automatic updates** — installed builds check for updates on startup and every six hours; a downloaded update remains visible when you reopen Settings.
@@ -91,22 +91,22 @@ Download **[the latest release](https://github.com/altwasntavailable/yt-music-de
 
 ## Release integrity
 
-Each release publishes `SHA256SUMS.txt` next to the installer and portable build. The examples below use 1.3.3:
+Each release publishes `SHA256SUMS.txt` next to the installer and portable build. The examples below use 1.3.2:
 
 ```powershell
-certutil -hashfile YT-Music-Desktop-Setup-1.3.3.exe SHA256
+certutil -hashfile YT-Music-Desktop-Setup-1.3.2.exe SHA256
 ```
 
-1.3.3 SHA-256 values:
+1.3.2 SHA-256 values:
 
-- Installer: `9beeaa0a648393a0e94f0d9999d57f62298604dbfcec16e39badea84f9d43fdc`
-- Portable: `f748a2df44be502e83599c99df29be23d3145b6686e0a18e94b606237cc88895`
+- Installer: `3cae90b1fa19671c79c067f09291937240008bdf30dc5ae67383a021c2fbd6c5`
+- Portable: `04eeda40377d766494c5f486a30b28de81054245b540036b79102c79a8209e32`
 
 Starting with the automated release workflow, builds also attach GitHub build
 provenance attestations. Verify one with the GitHub CLI:
 
 ```powershell
-gh attestation verify YT-Music-Desktop-Setup-1.3.3.exe --repo altwasntavailable/yt-music-desktop
+gh attestation verify YT-Music-Desktop-Setup-1.3.2.exe --repo altwasntavailable/yt-music-desktop
 ```
 
 Code signing is not configured yet; SmartScreen may warn on first launch. See
@@ -366,9 +366,7 @@ packaging/winget/            Winget manifest for package-manager installs
 Check your internet connection and click **Try again**. The app loads `music.youtube.com` in an embedded Chromium view. If you are offline or the page will not load, click **Offline library** on the error screen to play downloaded tracks.
 
 **The app was left in the background and seems frozen**
-The app now rebuilds the YouTube Music player as soon as the PC resumes from sleep, the screen is unlocked, or you return after a long idle period. It also restores the current track and playback position. Short background pauses are probed immediately when the window is focused or reopened. If a soft reload does not work, the app recreates the player view; if that still fails, it restarts itself automatically. A separate watchdog process also restarts the app if its main process hangs.
-
-If you need to force it manually, use **Reload player** (hard player reset), **Reload window**, or **Restart app** from the tray menu, press `Ctrl+R` to reset the player, or press `Ctrl+Shift+R` to reload the app window. Recovery actions are logged to `recovery.log` and watchdog restarts to `watchdog.log` in the app’s user-data folder; both are included with **Copy diagnostics** in Settings.
+The app watches both renderers and automatically restarts them if Chromium stops responding, including after the system wakes from sleep. A separate watchdog process also restarts the app if its main process hangs. If you need to force it manually, use **Reload window** or **Reload player** from the tray menu, or press `Ctrl+R` to reload the player and `Ctrl+Shift+R` to reload the app window. Watchdog restarts are logged to `watchdog.log` in the app’s user-data folder.
 
 **Google says the browser may not be secure**
 This is Google rejecting a browser with an automation/debugging signal. The app now offers to import the existing Chrome/Edge/Brave/Vivaldi session instead, and the separate sign-in window disables that signal while keeping the private pipe. If import says the browser is still running, close all Chrome/Edge windows and choose **Retry now**. If no saved session is found, sign in to YouTube Music in that browser first or choose the separate browser sign-in.

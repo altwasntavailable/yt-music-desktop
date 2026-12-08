@@ -23,10 +23,6 @@ const RESTART_WINDOW_MS = 10 * 60 * 1000;
 const RESTART_LIMIT = 3;
 const LOG_MAX_BYTES = 256 * 1024;
 const LONG_GAP_MS = 20000;
-// After the machine sleeps/hibernates, this process and the app both wake up
-// with stale timers. Give the app a quiet window to write a fresh heartbeat
-// and run its own wake recovery before treating it as a genuine hang.
-const RESUME_GRACE_MS = 90000;
 
 const args = process.argv.slice(2);
 const daemonMode = args.includes('--daemon');
@@ -90,7 +86,6 @@ const restartPath = path.join(stateDir, 'watchdog-restarts.json');
 const startedAt = Date.now();
 let lastTickAt = startedAt;
 let staleSince = 0;
-let resumeGraceUntil = 0;
 let relaunching = false;
 
 function appendLog(message) {
@@ -228,7 +223,6 @@ function tick() {
   if (gap > LONG_GAP_MS) {
     appendLog(`long watchdog gap (${gap}ms); resetting stale timer`);
     staleSince = 0;
-    resumeGraceUntil = now + RESUME_GRACE_MS;
     return;
   }
 
@@ -252,13 +246,6 @@ function tick() {
   const lastBeat = heartbeat && Number(heartbeat.time) ? Number(heartbeat.time) : startedAt;
   if (now - lastBeat < HEARTBEAT_STALE_MS) {
     staleSince = 0;
-    return;
-  }
-
-  // Sleep/resume wakes this process with an old heartbeat file even though the
-  // app is still starting up. Do not kill a healthy app during that window.
-  if (now < resumeGraceUntil) {
-    if (!staleSince) staleSince = now;
     return;
   }
 

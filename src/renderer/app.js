@@ -5,8 +5,7 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
-let webview = $('#ytmusic');
-const webviewWrap = $('#webview-wrap');
+const webview = $('#ytmusic');
 const drawer = $('#drawer');
 const loading = $('#loading');
 const errorPanel = $('#error');
@@ -210,7 +209,9 @@ const AUDIO_ONLY_CSS = `
   html.ytm-block-ads .ytp-ad-overlay-slot,
   html.ytm-block-ads ytmusic-player-bar .advertisement,
   html.ytm-block-ads ytmusic-player-bar [aria-label*="Sponsored" i],
-  html.ytm-block-ads ytmusic-mealbar-promo-renderer {
+  html.ytm-block-ads ytmusic-mealbar-promo-renderer,
+  html.ytm-block-ads tp-yt-paper-dialog:has(ytmusic-mealbar-promo-renderer),
+  html.ytm-block-ads:has(ytmusic-mealbar-promo-renderer) tp-yt-iron-overlay-backdrop {
     display: none !important;
   }
   ::-webkit-scrollbar {
@@ -835,7 +836,7 @@ const EQ_SETUP_JS = `
           const desired = Math.max(0.25, Math.min(3, 0.09 / rms));
           normalizeGain.gain.value += (desired - normalizeGain.gain.value) * 0.12;
         } catch (error) {}
-      }, 500);
+      }, 250);
 
       scan();
       let scanTimer = null;
@@ -844,7 +845,7 @@ const EQ_SETUP_JS = `
         scanTimer = setTimeout(() => {
           scanTimer = null;
           scan();
-        }, 1000);
+        }, 250);
       };
       const observer = new MutationObserver(queueScan);
       observer.observe(document.documentElement, { childList: true, subtree: true });
@@ -991,11 +992,7 @@ const state = {
   downloadsLoaded: false,
   startupTimer: null,
   wakeTimer: null,
-  recoveryTimer: null,
-  webviewAbort: null,
-  webviewResetting: false,
-  webviewRestore: null,
-  webviewResetTimer: null
+  recoveryTimer: null
 };
 
 function emptyPlayer() {
@@ -1157,9 +1154,9 @@ function bindLifecycleEvents() {
         state.recoveryTimer = setTimeout(() => {
           state.recoveryTimer = null;
           if (!state.guestReady) {
-            showError('The YouTube Music player could not be reloaded. Try again or restart it from the tray.');
+            showError('The YouTube Music player could not be reloaded. Try reloading it.');
           }
-        }, 40000);
+        }, 25000);
       } else {
         showError('The YouTube Music page crashed. Try reloading it.');
       }
@@ -1407,39 +1404,10 @@ function closeDrawer() {
 
 /* ---------- Webview ---------- */
 
-function createWebviewElement() {
-  const element = document.createElement('webview');
-  element.id = 'ytmusic';
-  element.setAttribute('partition', 'persist:ytmusic');
-  element.setAttribute('allowpopups', '');
-  element.setAttribute(
-    'webpreferences',
-    'contextIsolation=yes,nodeIntegration=no,backgroundThrottling=no'
-  );
-  element.setAttribute('useragent', desktop.userAgent);
-  return element;
-}
-
-async function startWebview() {
+function startWebview() {
   try {
-    if (!webview || !webview.isConnected) {
-      webview = createWebviewElement();
-      webviewWrap.insertBefore(webview, webviewWrap.firstChild);
-      bindWebviewEvents(webview);
-    }
     webview.setAttribute('useragent', desktop.userAgent);
-
-    let url = 'https://music.youtube.com/';
-    try {
-      const initial = await desktop.getInitialPlayerUrl();
-      if (typeof initial === 'string' && /^https:\/\/music\.youtube\.com(?:\/|$)/i.test(initial)) {
-        url = initial;
-      }
-    } catch (error) {
-      // Fall back to the home page.
-    }
-
-    webview.setAttribute('src', url);
+    webview.setAttribute('src', 'https://music.youtube.com/');
     armStartupTimeout();
   } catch (error) {
     showError(error.message || 'Could not start the webview.');
@@ -1455,27 +1423,10 @@ function armStartupTimeout() {
   }, 45000);
 }
 
-function showPlayerRecovering(message) {
-  showLoading();
-  const subtitle = document.querySelector('#loading .loading-sub');
-  if (subtitle) subtitle.textContent = message || 'Restarting the YouTube Music player…';
-  toast(message || 'Restarting the YouTube Music player…', 5000);
-}
-
-function bindWebviewEvents(target = webview) {
-  if (!target) return;
-  if (state.webviewAbort) {
-    try { state.webviewAbort.abort(); } catch (error) {}
-  }
-  const controller = new AbortController();
-  state.webviewAbort = controller;
-  const options = { signal: controller.signal };
-  const current = () => target === webview;
-
-  target.addEventListener('dom-ready', () => {
-    if (!current()) return;
+function bindWebviewEvents() {
+  webview.addEventListener('dom-ready', () => {
     state.guestReady = true;
-    const url = target.getURL();
+    const url = webview.getURL();
     if (isMusicUrl(url)) {
       injectGuestCss().then(() => {
         applyAudioOnly();
@@ -1486,31 +1437,26 @@ function bindWebviewEvents(target = webview) {
         if (needsAudioGraph()) ensureEq().then(() => applyEq());
       });
     }
-  }, options);
+  });
 
-  target.addEventListener('did-start-loading', () => {
-    if (!current()) return;
+  webview.addEventListener('did-start-loading', () => {
     if (state.hasLoadedOnce) {
       progress.classList.add('active');
     } else {
       showLoading();
     }
-  }, options);
+  });
 
-  target.addEventListener('did-stop-loading', () => {
-    if (!current()) return;
+  webview.addEventListener('did-stop-loading', () => {
     progress.classList.remove('active');
-  }, options);
+  });
 
-  target.addEventListener('did-finish-load', () => {
-    if (!current()) return;
-    const url = target.getURL();
+  webview.addEventListener('did-finish-load', () => {
+    const url = webview.getURL();
     if (!url || !/^https:\/\//i.test(url)) return;
 
     clearTimeout(state.recoveryTimer);
     state.recoveryTimer = null;
-    clearTimeout(state.webviewResetTimer);
-    state.webviewResetTimer = null;
 
     if (isAuthUrl(url)) {
       clearTimeout(state.startupTimer);
@@ -1518,7 +1464,7 @@ function bindWebviewEvents(target = webview) {
       state.hasLoadedOnce = true;
       hideLoading();
       hideError();
-      target.classList.add('ready');
+      webview.classList.add('ready');
       desktop.browserSignIn().catch(() => {});
       toast('Choose how to use your Google session…', 7000);
       return;
@@ -1529,7 +1475,7 @@ function bindWebviewEvents(target = webview) {
     state.hasLoadedOnce = true;
     hideLoading();
     hideError();
-    target.classList.add('ready');
+    webview.classList.add('ready');
 
     if (isMusicUrl(url)) {
       state.pollCooldownUntil = 0;
@@ -1544,164 +1490,40 @@ function bindWebviewEvents(target = webview) {
       });
       startPolling();
       setTimeout(pollPlayer, 450);
-      restoreWebviewPlayback();
     }
-  }, options);
+  });
 
-  target.addEventListener('did-fail-load', (event) => {
-    if (!current()) return;
+  webview.addEventListener('did-fail-load', (event) => {
     if (event.errorCode === -3) return;
     if (event.isMainFrame === false) return;
     clearTimeout(state.startupTimer);
     state.startupTimer = null;
     showError(event.errorDescription || 'The page could not be loaded.');
-  }, options);
-
-  target.addEventListener('render-process-gone', () => {
-    if (!current()) return;
-    clearTimeout(state.startupTimer);
-    state.startupTimer = null;
-    state.guestReady = false;
-    state.polling = false;
-    state.pollFailures = 0;
-    state.pollCooldownUntil = Date.now() + 5000;
-    showPlayerRecovering('The player stopped responding. Recovering it…');
-  }, options);
-
-  target.addEventListener('crashed', () => {
-    if (!current()) return;
-    clearTimeout(state.startupTimer);
-    state.startupTimer = null;
-    state.guestReady = false;
-    state.polling = false;
-    state.pollFailures = 0;
-    state.pollCooldownUntil = Date.now() + 5000;
-    showPlayerRecovering('The player stopped responding. Recovering it…');
-  }, options);
-
-  target.addEventListener('did-navigate', () => {
-    if (!current()) return;
-    progress.classList.remove('active');
-  }, options);
-}
-
-function restoreWebviewPlayback() {
-  const restore = state.webviewRestore;
-  state.webviewRestore = null;
-  if (!restore || !restore.videoId) return;
-  // An offline track owns the audio output; do not start YouTube over it.
-  if (state.local.item) return;
-
-  const payload = JSON.stringify({
-    videoId: restore.videoId,
-    time: Math.max(0, Number(restore.currentTime) || 0),
-    playing: Boolean(restore.playing)
   });
-  const script = `(() => {
-    const restore = ${payload};
-    const startedAt = Date.now();
-    let attempts = 0;
-    const tick = () => {
-      attempts += 1;
-      const elapsed = (Date.now() - startedAt) / 1000;
-      let currentId = '';
-      try { currentId = new URL(location.href).searchParams.get('v') || ''; } catch (error) {}
-      const player = document.querySelector('#movie_player');
-      const video = (player && player.querySelector('video')) || document.querySelector('video');
-      if (video && Number.isFinite(video.duration) && video.duration > 0
-        && (!currentId || currentId === restore.videoId)) {
-        const target = restore.time > 1 && restore.playing
-          ? restore.time + Math.max(0, elapsed - 1)
-          : restore.time;
-        if (target > 2 && Math.abs(video.currentTime - target) > 4 && elapsed < 8) {
-          try { video.currentTime = target; } catch (error) {}
-          try {
-            if (player && typeof player.seekTo === 'function') player.seekTo(target, true);
-          } catch (error) {}
-        }
-        if (restore.playing && video.paused && elapsed < 5) {
-          video.play().catch(() => {});
-          try {
-            if (player && typeof player.playVideo === 'function') player.playVideo();
-          } catch (error) {}
-        }
-      }
-      if (attempts < 16) {
-        setTimeout(tick, 500);
-        return false;
-      }
-      return true;
-    };
-    return tick();
-  })()`;
 
-  setTimeout(() => {
-    if (!state.guestReady || !isMusicUrl(webview.getURL())) return;
-    webview.executeJavaScript(script, false).catch(() => {});
-  }, 900);
-}
+  webview.addEventListener('render-process-gone', () => {
+    clearTimeout(state.startupTimer);
+    state.startupTimer = null;
+    state.guestReady = false;
+    state.polling = false;
+    state.pollFailures = 0;
+    state.pollCooldownUntil = Date.now() + 4000;
+    showError('The YouTube Music page crashed. Try reloading it.');
+  });
 
-function hardResetWebview(reason) {
-  if (state.webviewResetting) return false;
-  state.webviewResetting = true;
+  webview.addEventListener('crashed', () => {
+    clearTimeout(state.startupTimer);
+    state.startupTimer = null;
+    state.guestReady = false;
+    state.polling = false;
+    state.pollFailures = 0;
+    state.pollCooldownUntil = Date.now() + 4000;
+    showError('The YouTube Music page crashed. Try reloading it.');
+  });
 
-  const old = webview;
-  let url = 'https://music.youtube.com/';
-  let restore = null;
-
-  try {
-    const currentUrl = old && typeof old.getURL === 'function' ? old.getURL() : '';
-    if (/^https:\/\/music\.youtube\.com(?:\/|$)/i.test(currentUrl)) url = currentUrl;
-  } catch (error) {
-    // The old view may already be gone.
-  }
-
-  if (state.player && state.player.videoId) {
-    restore = {
-      videoId: state.player.videoId,
-      currentTime: Number(state.player.currentTime) || 0,
-      playing: !state.player.paused
-    };
-  }
-  state.webviewRestore = restore;
-
-  state.guestReady = false;
-  state.polling = false;
-  state.pollFailures = 0;
-  state.pollCooldownUntil = Date.now() + 5000;
-  state.cssKey = null;
-  clearTimeout(state.startupTimer);
-  clearTimeout(state.recoveryTimer);
-  state.startupTimer = null;
-  state.recoveryTimer = null;
-
-  if (state.webviewAbort) {
-    try { state.webviewAbort.abort(); } catch (error) {}
-    state.webviewAbort = null;
-  }
-  if (old) {
-    try { old.remove(); } catch (error) {}
-  }
-
-  const next = createWebviewElement();
-  webviewWrap.insertBefore(next, webviewWrap.firstChild);
-  webview = next;
-  bindWebviewEvents(next);
-  showPlayerRecovering('Restarting the YouTube Music player…');
-  next.setAttribute('src', url);
-  armStartupTimeout();
-
-  clearTimeout(state.webviewResetTimer);
-  state.webviewResetTimer = setTimeout(() => {
-    state.webviewResetTimer = null;
-    if (!state.guestReady && webview === next) {
-      showError('The YouTube Music player did not restart automatically. Try again or restart the app from the tray.');
-    }
-  }, 30000);
-
-  console.log('[YTMD] player view recreated:', reason || 'requested');
-  state.webviewResetting = false;
-  return true;
+  webview.addEventListener('did-navigate', () => {
+    progress.classList.remove('active');
+  });
 }
 
 function showLoading() {
@@ -1903,13 +1725,11 @@ function dismissPromo() {
 
 function startPolling() {
   if (state.pollTimer) return;
-  // Keep the player state reasonably fresh without running a large DOM probe
-  // several times per second. Long-running sessions are much lighter this way.
-  state.pollTimer = setInterval(pollPlayer, 1000);
-  setInterval(enforceAudioOnly, 10000);
-  setInterval(dismissPromo, 12000);
-  setInterval(dismissStillWatching, 12000);
-  setInterval(applyPlaybackExtras, 12000);
+  state.pollTimer = setInterval(pollPlayer, 750);
+  setInterval(enforceAudioOnly, 4000);
+  setInterval(dismissPromo, 3000);
+  setInterval(dismissStillWatching, 3000);
+  setInterval(applyPlaybackExtras, 4000);
 }
 
 async function pollPlayer() {
@@ -1924,7 +1744,7 @@ async function pollPlayer() {
     const player = await Promise.race([
       webview.executeJavaScript(PLAYER_STATE_JS, false),
       new Promise((resolve, reject) => {
-        timeoutId = setTimeout(() => reject(new Error('Player state probe timed out.')), 3000);
+        timeoutId = setTimeout(() => reject(new Error('Player state probe timed out.')), 5000);
       })
     ]);
     state.pollCooldownUntil = 0;
@@ -1939,7 +1759,7 @@ async function pollPlayer() {
     // player if it stays unresponsive.
     state.pollCooldownUntil = Date.now() + 3000;
     state.pollFailures += 1;
-    if (state.pollFailures >= 2) {
+    if (state.pollFailures >= 3) {
       state.pollFailures = 0;
       try {
         if (typeof desktop.reportPlayerStalled === 'function') desktop.reportPlayerStalled();
@@ -3009,13 +2829,11 @@ function bindSettingsControls() {
   });
 
   $('#btn-retry').addEventListener('click', () => {
+    showLoading();
     hideError();
+    armStartupTimeout();
     try {
-      if (!hardResetWebview('retry button')) {
-        showLoading();
-        armStartupTimeout();
-        webview.loadURL('https://music.youtube.com/');
-      }
+      webview.loadURL('https://music.youtube.com/');
     } catch (error) {
       showError('Could not reload YouTube Music.');
     }
@@ -4556,17 +4374,10 @@ function bindCommands() {
         break;
       case 'reload-player':
         try {
-          if (state.guestReady) webview.reload();
-          else hardResetWebview('manual reload');
+          webview.reload();
         } catch (error) {
-          hardResetWebview('manual reload');
+          // The webview may already be gone.
         }
-        break;
-      case 'hard-reset-player':
-        hardResetWebview((payload && payload.reason) || 'requested by the app');
-        break;
-      case 'wake-recover':
-        wakeUpPlayer();
         break;
       case 'download-current':
         downloadCurrentTrack();
