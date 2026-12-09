@@ -17,8 +17,8 @@ folder:
 - Downloaded tracks (only when you choose to download them), including any
   title/artist/album tags and cover art you ask the app to embed.
 - The download index and the optional `yt-dlp` helper.
-- Troubleshooting logs, including the watchdog restart log and download error
-  log. The download log lives in the active download folder.
+- Troubleshooting logs, including the opt-in watchdog restart log and download
+  error log. The download log lives in the active download folder.
 - Temporary browser sign-in data while you use browser sign-in. For the separate
   browser flow, the dedicated profile is removed after a successful import, on
   sign-out, and on cancellation/timeout cleanup where Windows file locks allow

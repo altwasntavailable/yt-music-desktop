@@ -19,7 +19,7 @@ Unofficial. Not affiliated with YouTube or Google.
 ![YT Music Desktop](docs/screenshots/player.png)
 
 <div align="center">
-  <sub>Ad blocking · offline playlist downloads · lyrics · equalizer · tray playback · sleep/resume recovery</sub>
+  <sub>Ad blocking · offline playlist downloads · lyrics · equalizer · tray playback</sub>
 </div>
 
 ## Why YT Music Desktop?
@@ -28,7 +28,7 @@ Unofficial. Not affiliated with YouTube or Google.
 | --- | --- |
 | **Block ads and interruptions** | Network-level filtering, automatic skip, hidden overlays, and automatic “Still watching?” dismissal. |
 | **Download music for offline listening** | Save the current track or the current playlist as **M4A**, **MP3**, or **MP4**, with bitrate/quality choices, tags and cover art, SponsorBlock cutting, human-readable filenames, queue progress, and duplicate skipping. |
-| **Built to stay alive** | Renderer recovery plus a detached watchdog for main-process hangs after sleep/resume or long background sessions. |
+| **No surprise reloads** | The player keeps its existing page after sleep, wake, focus changes, or a busy renderer. Manual **Reload player**, **Reload window**, and **Restart app** are always in the tray. Automatic freeze/wake recovery and the detached watchdog are opt-in with `YTMD_AUTO_RECOVERY=1`. |
 | **A real desktop app** | System tray, media keys, browser-based Google sign-in, lyrics, 10-band equalizer, Discord Rich Presence, taskbar controls, jump lists, notifications, a sleep timer, Start with Windows, and automatic updates. |
 
 > **Ad blocking and offline downloading are best-effort and may conflict with YouTube's Terms of Service.** Use them only for content you are allowed to access or save. See [Ad blocking](#ad-blocking) and [Offline downloads](#offline-downloads).
@@ -73,7 +73,7 @@ Download **[the latest release](https://github.com/altwasntavailable/yt-music-de
 - **Discord Rich Presence** — one click to connect; shows the current song on your Discord profile.
 - **System tray** — closing the window keeps the music playing; control playback and panels from the tray.
 - **Windows desktop integration** - taskbar thumbnail buttons, jump-list actions and recent downloads, taskbar download progress and completion/error overlays, and optional track notifications while hidden.
-- **Automatic crash recovery** — recovers the UI or player renderer if Chromium freezes; a separate watchdog process restarts the app if its main process stops responding.
+- **Crash-only recovery by default** — a renderer process that actually crashes is reloaded once. Freezes and slow wake-ups do not trigger automatic reloads; use the tray reload commands instead. Set `YTMD_AUTO_RECOVERY=1` to opt back into the old freeze/wake recovery and detached watchdog.
 - **Playback extras** — speed control (0.5×–2×), fade transitions, and automatic volume normalization; the speed setting also applies to offline playback.
 - **Diagnostics** — copy app/tool/download status and recent logs, or open the app data and download folders. Nothing is uploaded.
 - **Automatic update checks** — installed builds check for updates at startup and once a day; the installer downloads only when you click **Download**.
@@ -266,7 +266,7 @@ The connection is automatic: once connected, the app reconnects when Discord res
 
 ## Diagnostics
 
-Open **Settings → About → Diagnostics** to copy a report with the app, Electron, tool, and download status plus the last 60 lines of the download and watchdog logs. The same area can open the app data folder. The **Offline** panel has buttons for the download log and the active download folder.
+Open **Settings → About → Diagnostics** to copy a report with the app, Electron, tool, and download status plus the last 60 lines of the download log and, when the opt-in watchdog is enabled, its log. The same area can open the app data folder. The **Offline** panel has buttons for the download log and the active download folder.
 
 The report is copied to the clipboard; nothing is uploaded. Review it before posting publicly.
 
@@ -312,7 +312,7 @@ Issues and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.
 
 ```text
 src/main/main.js             Electron main process, windows, IPC, media protocol
-src/main/watchdog.js         Detached process watchdog for main-process hangs
+src/main/watchdog.js         Detached process watchdog for main-process hangs (opt-in)
 src/main/browser-auth.js     Browser-based Google sign-in and cookie import
 src/main/config.js           JSON settings store
 src/main/download-utils.js   Pure M4A/MP3/MP4 format, filename, and argument helpers
@@ -369,7 +369,7 @@ Check your internet connection and click **Try again**. The app loads `music.you
 Some older GPUs, virtual machines, and remote-desktop sessions have Chromium compositor bugs. Quit the app and launch it once with the environment variable `YTMD_DISABLE_GPU=1` (or the command-line switch `--disable-gpu`). This turns off hardware acceleration and is slower for video, but it fixes a blank window on affected systems.
 
 **The app was left in the background and seems frozen**
-The app watches both renderers and automatically restarts them if Chromium stops responding, including after the system wakes from sleep. A separate watchdog process also restarts the app if its main process hangs. If you need to force it manually, use **Reload window** or **Reload player** from the tray menu, or press `Ctrl+R` to reload the player and `Ctrl+Shift+R` to reload the app window. Watchdog restarts are logged to `watchdog.log` in the app’s user-data folder.
+By default the app no longer reloads the player or rebuilds the page after sleep, wake, focus changes, or a busy renderer. Use **Reload player** or **Reload window** from the tray menu, or press `Ctrl+R` to reload the player and `Ctrl+Shift+R` to reload the app window. For the old automatic freeze/wake recovery and watchdog behavior, start the app with `YTMD_AUTO_RECOVERY=1`. Watchdog activity, when enabled, is logged to `watchdog.log` in the app’s user-data folder.
 
 **Google says the browser may not be secure**
 This is Google rejecting a browser with an automation/debugging signal. The app now offers to import the existing Chrome/Edge/Brave/Vivaldi session instead, and the separate sign-in window disables that signal while keeping the private pipe. If import says the browser is still running, close all Chrome/Edge windows and choose **Retry now**. If no saved session is found, sign in to YouTube Music in that browser first or choose the separate browser sign-in.

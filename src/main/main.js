@@ -56,6 +56,13 @@ const WATCHDOG_DISABLED = IS_DEV
   || Boolean(SCREENSHOT_PATH || DUMP_DOM_PATH || AUTOPLAY_TEST || CLICK_SIGNIN_TEST || BROWSER_AUTH_TEST)
   || process.env.YTMD_DISABLE_WATCHDOG === '1';
 
+// Freeze/wake auto-recovery is opt-in. By default the app must not reload the
+// player or relaunch itself just because Windows resumed, the window regained
+// focus, or a busy renderer took a while to answer a probe. Real renderer
+// crashes are still recovered once. Manual Reload player/window and Restart app
+// stay in the tray.
+const AUTO_RECOVERY = process.env.YTMD_AUTO_RECOVERY === '1';
+
 const CHROME_VERSION = process.versions.chrome || '142.0.0.0';
 const USER_AGENT = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_VERSION} Safari/537.36`;
 
@@ -333,14 +340,17 @@ function finishWindowRecovery() {
     console.error('[window] Could not reload renderer:', error.message);
   }
 
-  // A crashed renderer occasionally ignores the first reload. Make sure the
-  // new page actually starts, instead of waiting for the next heartbeat sweep.
-  setTimeout(() => {
-    if (isQuitting || !deliverableWindow()) return;
-    if (lastHeartbeatAt >= reloadStartedAt) return;
-    console.warn('[window] Renderer did not start after reload; restarting again.');
-    restartMainRenderer('reload did not recover');
-  }, 12000);
+  // Only the opt-in aggressive recovery path gets a second automatic restart.
+  // In the default mode a single crash reload is attempted; if that does not
+  // start the page, the tray Reload window command remains available.
+  if (AUTO_RECOVERY) {
+    setTimeout(() => {
+      if (isQuitting || !deliverableWindow()) return;
+      if (lastHeartbeatAt >= reloadStartedAt) return;
+      console.warn('[window] Renderer did not start after reload; restarting again.');
+      restartMainRenderer('reload did not recover');
+    }, 12000);
+  }
 }
 
 function reloadMainWindow(reason) {
@@ -491,7 +501,7 @@ function scheduleHealthCheck(source, delayMs = 800, options = {}) {
 }
 
 function startHealthWatchdog() {
-  if (healthCheckInterval) return;
+  if (!AUTO_RECOVERY || healthCheckInterval) return;
   lastHeartbeatAt = Date.now();
   healthCheckInterval = setInterval(() => {
     if (isQuitting || !deliverableWindow()) return;
@@ -552,7 +562,7 @@ function writeProcessHeartbeat(stopping = false, sync = false) {
 }
 
 function startProcessWatchdog() {
-  if (WATCHDOG_DISABLED || watchdogProcess) return;
+  if (!AUTO_RECOVERY || WATCHDOG_DISABLED || watchdogProcess) return;
 
   try {
     watchdogHeartbeatPath = path.join(app.getPath('userData'), 'watchdog-heartbeat.json');
@@ -627,6 +637,10 @@ function nudgeWindow() {
 }
 
 function checkWake(source) {
+  if (!AUTO_RECOVERY) {
+    awayStartedAt = 0;
+    return;
+  }
   if (isQuitting || !deliverableWindow() || !awayStartedAt) return;
   const awayMs = Date.now() - awayStartedAt;
   awayStartedAt = 0;
@@ -680,9 +694,9 @@ function showWindow() {
   mainWindow.focus();
   if (tray) tray.setVisible(true);
   nudgeWindow();
-  // A tray click is the user's manual "come back" path. Always probe both
-  // renderers so a window that froze while hidden heals immediately.
-  scheduleHealthCheck('show-window', 700, { force: true });
+  // A tray click is the user's manual "come back" path. Only the opt-in
+  // aggressive mode probes (and potentially reloads) the renderers here.
+  if (AUTO_RECOVERY) scheduleHealthCheck('show-window', 700, { force: true });
 }
 
 function hideWindow() {
@@ -1272,7 +1286,8 @@ function configureGuest(contents) {
   contents.on('before-input-event', (event, input) => handleShortcut(event, input, contents));
   contents.on('context-menu', (event, params) => showGuestContextMenu(contents, params));
   contents.on('unresponsive', () => {
-    console.warn('[guest] Player renderer is unresponsive.');
+    console.warn('[guest] Player renderer is unresponsive; automatic freeze recovery is disabled.');
+    if (!AUTO_RECOVERY) return;
     clearTimeout(unresponsiveTimer);
     unresponsiveTimer = setTimeout(async () => {
       unresponsiveTimer = null;
@@ -1397,7 +1412,8 @@ function createWindow() {
   mainWindow.webContents.on('unresponsive', () => {
     if (!deliverableWindow()) return;
     if (IS_DEV && mainWindow.webContents.isDevToolsOpened()) return;
-    console.warn('[window] Chrome renderer is unresponsive.');
+    console.warn('[window] Chrome renderer is unresponsive; automatic freeze recovery is disabled.');
+    if (!AUTO_RECOVERY) return;
     clearTimeout(windowUnresponsiveTimer);
     windowUnresponsiveTimer = setTimeout(async () => {
       windowUnresponsiveTimer = null;
@@ -1714,7 +1730,8 @@ function registerIpc() {
   ipcMain.on('renderer:player-stalled', (event) => {
     if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return;
     if (isQuitting || !guestContents || guestContents.isDestroyed()) return;
-    scheduleHealthCheck('player-stalled', 400, { force: true });
+    console.warn('[guest] Player state polling stalled; automatic freeze recovery is disabled.');
+    if (AUTO_RECOVERY) scheduleHealthCheck('player-stalled', 400, { force: true });
   });
 
   handle('settings:get', () => config.get());
@@ -2129,17 +2146,20 @@ function bootstrap() {
   });
   powerMonitor.on('resume', () => {
     lastHeartbeatAt = Date.now();
-    // Give the GPU/audio services a moment to come back before probing. If the
-    // window is hidden we defer the check until the user shows it, so playback
-    // is not interrupted unnecessarily.
-    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()) {
+    // Repaint only. The default behavior after sleep is to keep the existing
+    // page; the user can reload manually if the player really is stuck.
+    if (AUTO_RECOVERY
+      && mainWindow && !mainWindow.isDestroyed()
+      && mainWindow.isVisible() && !mainWindow.isMinimized()) {
       scheduleHealthCheck('system-resume', 1800, { force: true, timeout: 8000 });
     }
     nudgeWindow();
   });
   powerMonitor.on('unlock-screen', () => {
     lastHeartbeatAt = Date.now();
-    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()) {
+    if (AUTO_RECOVERY
+      && mainWindow && !mainWindow.isDestroyed()
+      && mainWindow.isVisible() && !mainWindow.isMinimized()) {
       scheduleHealthCheck('unlock-screen', 800, { force: true });
     }
   });
@@ -2223,9 +2243,10 @@ app.on('child-process-gone', (event, details) => {
   console.warn('[app] Child process gone:', details.type, details.reason);
   if (type === 'gpu') {
     // The renderers stay alive when the GPU process dies, but the window can
-    // keep showing a stale frame until it is invalidated.
+    // keep showing a stale frame until it is invalidated. Repaint; do not
+    // reload the player just because Chromium restarted the GPU process.
     setTimeout(() => nudgeWindow(), 500);
-    scheduleHealthCheck('gpu-process-gone', 1200, { force: true });
+    if (AUTO_RECOVERY) scheduleHealthCheck('gpu-process-gone', 1200, { force: true });
   }
 });
 
