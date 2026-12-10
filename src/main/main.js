@@ -56,11 +56,10 @@ const WATCHDOG_DISABLED = IS_DEV
   || Boolean(SCREENSHOT_PATH || DUMP_DOM_PATH || AUTOPLAY_TEST || CLICK_SIGNIN_TEST || BROWSER_AUTH_TEST)
   || process.env.YTMD_DISABLE_WATCHDOG === '1';
 
-// Freeze/wake auto-recovery is opt-in. By default the app must not reload the
-// player or relaunch itself just because Windows resumed, the window regained
-// focus, or a busy renderer took a while to answer a probe. Real renderer
-// crashes are still recovered once. Manual Reload player/window and Restart app
-// stay in the tray.
+// Freeze/wake/crash auto-recovery is opt-in. By default the app must not reload
+// the player, recreate its view, or relaunch itself just because Windows
+// resumed, the window regained focus, a renderer was slow, or a renderer
+// crashed. Manual Reload player/window and Restart app stay in the tray.
 const AUTO_RECOVERY = process.env.YTMD_AUTO_RECOVERY === '1';
 
 const CHROME_VERSION = process.versions.chrome || '142.0.0.0';
@@ -283,7 +282,7 @@ async function probeContentsWithRetry(contents, timeoutMs = PROBE_TIMEOUT_MS) {
   return probeContents(contents, timeoutMs);
 }
 
-function showRecoveryDialog() {
+function showRecoveryDialog(options = {}) {
   if (recoveryDialogOpen || isQuitting) return;
   if (Date.now() < recoveryDialogSnoozeUntil) return;
   if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
@@ -292,8 +291,8 @@ function showRecoveryDialog() {
   dialog.showMessageBox(mainWindow, {
     type: 'error',
     title: 'YT Music Desktop',
-    message: 'The app stopped responding.',
-    detail: 'It could not be recovered automatically. Restart the app to continue.',
+    message: options.message || 'The app stopped responding.',
+    detail: options.detail || 'It could not be recovered automatically. Restart the app to continue.',
     buttons: ['Restart app', 'Keep waiting'],
     defaultId: 0,
     cancelId: 1,
@@ -1308,9 +1307,10 @@ function configureGuest(contents) {
   contents.on('render-process-gone', (event, details) => {
     console.error('[guest] Player renderer gone:', details.reason, details.exitCode);
     guestLoadStartedAt = 0;
-    const recovering = guestReloadPending
-      || (details.reason !== 'clean-exit' && canRecover('guest'));
+    const recovering = AUTO_RECOVERY
+      && (guestReloadPending || (details.reason !== 'clean-exit' && canRecover('guest')));
     sendToRenderer('guest:crashed', { ...details, recovering });
+    if (!AUTO_RECOVERY) return; // Manual Try again / Reload player only.
     if (isQuitting || details.reason === 'clean-exit') return;
     if (Date.now() - guestReloadedAt < 1500) return;
 
@@ -1401,6 +1401,15 @@ function createWindow() {
     console.error('[window] Chrome renderer process gone:', details.reason, details.exitCode);
     windowLoadStartedAt = 0;
     if (isQuitting || details.reason === 'clean-exit') return;
+    if (!AUTO_RECOVERY) {
+      // The tray stays usable from the main process. Let the user decide when
+      // to reload instead of starting an automatic reload/restart loop.
+      showRecoveryDialog({
+        message: 'The app window crashed.',
+        detail: 'Choose Restart app, or Keep waiting and use Reload window from the tray.'
+      });
+      return;
+    }
     if (Date.now() - windowReloadedAt < 1500) return;
 
     if (windowReloadPending) {

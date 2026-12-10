@@ -73,7 +73,7 @@ Download **[the latest release](https://github.com/altwasntavailable/yt-music-de
 - **Discord Rich Presence** — one click to connect; shows the current song on your Discord profile.
 - **System tray** — closing the window keeps the music playing; control playback and panels from the tray.
 - **Windows desktop integration** - taskbar thumbnail buttons, jump-list actions and recent downloads, taskbar download progress and completion/error overlays, and optional track notifications while hidden.
-- **Crash-only recovery by default** — a renderer process that actually crashes is reloaded once. Freezes and slow wake-ups do not trigger automatic reloads; use the tray reload commands instead. Set `YTMD_AUTO_RECOVERY=1` to opt back into the old freeze/wake recovery and detached watchdog.
+- **No automatic reloads by default** — a crashed renderer shows a manual error/retry, and freezes or slow wake-ups do nothing. Use the tray reload commands instead. Set `YTMD_AUTO_RECOVERY=1` to opt back into automatic crash/freeze/wake recovery and the detached watchdog.
 - **Playback extras** — speed control (0.5×–2×), fade transitions, and automatic volume normalization; the speed setting also applies to offline playback.
 - **Diagnostics** — copy app/tool/download status and recent logs, or open the app data and download folders. Nothing is uploaded.
 - **Automatic update checks** — installed builds check for updates at startup and once a day; the installer downloads only when you click **Download**.
@@ -369,7 +369,7 @@ Check your internet connection and click **Try again**. The app loads `music.you
 Some older GPUs, virtual machines, and remote-desktop sessions have Chromium compositor bugs. Quit the app and launch it once with the environment variable `YTMD_DISABLE_GPU=1` (or the command-line switch `--disable-gpu`). This turns off hardware acceleration and is slower for video, but it fixes a blank window on affected systems.
 
 **The app was left in the background and seems frozen**
-By default the app no longer reloads the player or rebuilds the page after sleep, wake, focus changes, or a busy renderer. Use **Reload player** or **Reload window** from the tray menu, or press `Ctrl+R` to reload the player and `Ctrl+Shift+R` to reload the app window. For the old automatic freeze/wake recovery and watchdog behavior, start the app with `YTMD_AUTO_RECOVERY=1`. Watchdog activity, when enabled, is logged to `watchdog.log` in the app’s user-data folder.
+By default the app no longer reloads the player or rebuilds the page after sleep, wake, focus changes, a busy renderer, or even a renderer crash. Use **Reload player** or **Reload window** from the tray menu, or press `Ctrl+R` to reload the player and `Ctrl+Shift+R` to reload the app window. For the old automatic crash/freeze/wake recovery and watchdog behavior, start the app with `YTMD_AUTO_RECOVERY=1`. Watchdog activity, when enabled, is logged to `watchdog.log` in the app’s user-data folder.
 
 **Google says the browser may not be secure**
 This is Google rejecting a browser with an automation/debugging signal. The app now offers to import the existing Chrome/Edge/Brave/Vivaldi session instead, and the separate sign-in window disables that signal while keeping the private pipe. If import says the browser is still running, close all Chrome/Edge windows and choose **Retry now**. If no saved session is found, sign in to YouTube Music in that browser first or choose the separate browser sign-in.
