@@ -299,3 +299,33 @@ test('buildDownloadArgs uses a progressive MP4 selector without FFmpeg', () => {
   assert.ok(!args.includes('--merge-output-format'));
   assert.ok(!args.includes('--ffmpeg-location'));
 });
+
+test('buildDownloadArgs passes explicit JS runtimes for YouTube challenges', () => {
+  const args = buildDownloadArgs({
+    format: 'm4a',
+    hasFfmpeg: false,
+    jsRuntimes: ['node:C:\\Program Files\\nodejs\\node.exe', 'deno:C:\\tools\\deno.exe']
+  });
+  assert.deepEqual(
+    args.slice(args.indexOf('--js-runtimes'), args.indexOf('--js-runtimes') + 4),
+    [
+      '--js-runtimes', 'node:C:\\Program Files\\nodejs\\node.exe',
+      '--js-runtimes', 'deno:C:\\tools\\deno.exe'
+    ]
+  );
+});
+
+test('buildDownloadArgs omits --js-runtimes when no runtime was found', () => {
+  const args = buildDownloadArgs({ format: 'm4a', hasFfmpeg: false });
+  assert.ok(!args.includes('--js-runtimes'));
+
+  const filtered = buildDownloadArgs({
+    format: 'm4a',
+    hasFfmpeg: false,
+    jsRuntimes: ['node:C:\\node.exe', '', 42, null]
+  });
+  assert.deepEqual(
+    filtered.slice(filtered.indexOf('--js-runtimes'), filtered.indexOf('--js-runtimes') + 2),
+    ['--js-runtimes', 'node:C:\\node.exe']
+  );
+});

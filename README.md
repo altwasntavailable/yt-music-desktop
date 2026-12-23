@@ -206,6 +206,7 @@ The format you pick controls the file. **Download options** in the dialog adjust
 - **Tags and cover art** — audio downloads can embed title, artist, album, and artwork; video downloads can embed tags. This requires FFmpeg.
 - **Cut SponsorBlock segments** — removes the selected SponsorBlock categories from the downloaded copy. It uses the same category selection as playback and requires FFmpeg.
 - **FFmpeg** — put `ffmpeg.exe` on your `PATH`, in the app's `tools` folder, or point `YTMD_FFMPEG_PATH` to it. Without it, MP3, tags/cover art, SponsorBlock cutting, and merged MP4 are unavailable; M4A and progressive MP4 still work.
+- **JS runtime** — modern yt-dlp solves YouTube's bot checks with an external JavaScript runtime (deno, bun, or node). If one is installed — on your `PATH` or in the app's `tools` folder — the app passes it to yt-dlp automatically, which keeps downloads working when YouTube otherwise answers `HTTP 403`. Without a runtime, YouTube extraction is degraded and some formats may be missing; install [deno](https://deno.com) or Node.js if downloads start failing with 403.
 
 ### Offline library
 
@@ -405,7 +406,7 @@ Playlist downloads run one track at a time; each track is added to the library a
 Changing the folder does not move existing files. The library stores their full paths, so they remain playable. New downloads go to the new folder. Switch back with **Change** if you want to keep everything in one place.
 
 **A download fails immediately**
-YouTube sometimes rejects requests from yt-dlp until it updates. Use **Update yt-dlp** in the Offline panel (app-managed copy), or update your external copy. The last yt-dlp error is shown in the Offline panel and written to the download log.
+YouTube sometimes rejects requests from yt-dlp until it updates. Use **Update yt-dlp** in the Offline panel (app-managed copy), or update your external copy. The last yt-dlp error is shown in the Offline panel and written to the download log. If the error is `HTTP Error 403: Forbidden`, YouTube's bot check is the likely cause; installing [deno](https://deno.com) or Node.js (on your `PATH` or in the app's `tools` folder) lets yt-dlp solve the challenge automatically.
 
 **The app opened with no window**
 **Start with Windows** launches the installed app hidden in the tray. Click the tray icon to show it. The option is ignored by unpacked development builds.

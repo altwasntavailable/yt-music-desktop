@@ -171,6 +171,18 @@ function buildDownloadArgs(options = {}) {
     'after_move:YTMD_FILE:%(filepath)s'
   ];
 
+  // Modern yt-dlp solves YouTube's JS challenge with an external JS runtime
+  // (deno, bun, or node). The caller probes for installed runtimes and passes
+  // explicit `name:path` entries so the spawned yt-dlp never depends on PATH;
+  // without a runtime, some formats are missing and media URLs can fail with
+  // HTTP 403 bot checks.
+  const jsRuntimes = Array.isArray(opts.jsRuntimes)
+    ? opts.jsRuntimes.filter((value) => typeof value === 'string' && value)
+    : [];
+  for (const runtime of jsRuntimes) {
+    args.push('--js-runtimes', runtime);
+  }
+
   if (format === 'mp3') {
     args.push(
       '-f', 'bestaudio/best',

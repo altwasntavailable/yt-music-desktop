@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Update yt-dlp** no longer depends on yt-dlp's own self-updater (`-U`),
+  which downloads without progress and could stall past its hard 120-second
+  budget on slower connections. The app now fetches the latest release
+  directly with progress reporting, verifies it against the official SHA-256
+  checksum list, and swaps it in with the same retry logic used for a fresh
+  install. When the installed copy is already current, the release feed is
+  checked first so the ~23 MB binary is not re-downloaded.
+- Downloads now hand yt-dlp every installed JS runtime (deno, bun, or node)
+  as an explicit `name:path` argument. With a runtime present, yt-dlp solves
+  YouTube's JS challenge and media URLs no longer fail with
+  `HTTP Error 403: Forbidden`; without one, YouTube marks extraction as
+  deprecated and some formats go missing. The app looks in its tools folder
+  and on `PATH`.
+- The **Update yt-dlp** button shows download progress, and the toast now says
+  "up to date" instead of "updated" when the installed version is current.
+
 ## 1.3.2 — 2026-11-28
 
 ### Fixed

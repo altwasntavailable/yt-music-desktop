@@ -3697,7 +3697,7 @@ async function updateYtDlp() {
     downloadsUpdateBtn.textContent = 'Update yt-dlp';
   }
   if (result && result.ok) {
-    toast(`yt-dlp updated${result.version ? ` to v${result.version}` : ''}.`, 6000);
+    toast(result.message || `yt-dlp updated${result.version ? ` to v${result.version}` : ''}.`, 6000);
   } else {
     toast(result && result.message ? result.message : 'Could not update yt-dlp.', 9000);
   }
@@ -4336,7 +4336,13 @@ function bindDownloads() {
       state.downloads.activeId = null;
       setDownloadProgress(-1);
     } else if (event.type === 'tool-progress') {
-      if (downloadsInstallBtn) downloadsInstallBtn.textContent = `Installing… ${Math.round(event.percent || 0)}%`;
+      const percent = Math.round(event.percent || 0);
+      if (downloadsInstallBtn && downloadsInstallBtn.disabled) {
+        downloadsInstallBtn.textContent = `Installing… ${percent}%`;
+      }
+      if (downloadsUpdateBtn && downloadsUpdateBtn.disabled) {
+        downloadsUpdateBtn.textContent = `Updating… ${percent}%`;
+      }
     } else if (event.type === 'tool-ready' || event.type === 'tool-error'
       || event.type === 'tool-updated' || event.type === 'tool-update-error') {
       // installYtDlp()/updateYtDlp() own the terminal toast so a failed action

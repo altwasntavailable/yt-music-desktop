@@ -35,6 +35,7 @@ const execFileAsync = promisify(execFile);
 
 const YTDLP_WIN_URL = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe';
 const YTDLP_SUMS_URL = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS';
+const YTDLP_LATEST_API = 'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest';
 const PROBE_CACHE_MS = 30 * 1000;
 const MAX_PLAYLIST_ITEMS = 500;
 const INDEX_FILE = 'downloads-index.json';
@@ -48,7 +49,8 @@ const MEDIA_EXTENSIONS = new Set([
 ]);
 
 const TOOL_INSTALL_TIMEOUT_MS = 3 * 60 * 1000;
-const TOOL_VERIFY_TIMEOUT_MS = 60 * 1000;
+const TOOL_UPDATE_TIMEOUT_MS = 10 * 60 * 1000;
+const JS_RUNTIMES = ['deno', 'bun', 'node'];
 
 let onEvent = () => {};
 let jobs = new Map();
@@ -59,6 +61,8 @@ let probeCache = { at: 0, tool: null };
 let probePromise = null;
 let ffmpegCache = { at: 0, tool: null };
 let ffmpegPromise = null;
+let jsRuntimeCache = { at: 0, runtimes: [] };
+let jsRuntimePromise = null;
 let installing = false;
 let updating = false;
 let shuttingDown = false;
@@ -619,6 +623,57 @@ async function probeFfmpeg(force = false) {
   }
 }
 
+/**
+ * Finds installed JS runtimes (deno, bun, node) that yt-dlp can use to solve
+ * YouTube's JS challenge. Returns `name:path` entries for --js-runtimes so the
+ * spawned yt-dlp never depends on PATH. Deno would be auto-enabled by yt-dlp,
+ * but passing every runtime explicitly also enables bun/node, which yt-dlp
+ * leaves disabled by default.
+ */
+async function probeJsRuntimes(force = false) {
+  if (!force && jsRuntimeCache.at && Date.now() - jsRuntimeCache.at < PROBE_CACHE_MS) {
+    return jsRuntimeCache.runtimes;
+  }
+  if (jsRuntimePromise) {
+    if (!force) return jsRuntimePromise;
+    try {
+      await jsRuntimePromise;
+    } catch (error) {}
+    jsRuntimePromise = null;
+  }
+
+  jsRuntimePromise = (async () => {
+    const runtimes = [];
+    for (const name of JS_RUNTIMES) {
+      const exeName = process.platform === 'win32' ? `${name}.exe` : name;
+      const candidates = [path.join(toolsDir(), exeName), name];
+      for (const candidate of candidates) {
+        const resolved = resolveToolCandidate(candidate);
+        if (!resolved) continue;
+        try {
+          await execFileAsync(resolved, ['--version'], {
+            windowsHide: true,
+            timeout: 5000,
+            encoding: 'utf8'
+          });
+          runtimes.push(`${name}:${resolved}`);
+          break;
+        } catch (error) {
+          // Try the next candidate.
+        }
+      }
+    }
+    jsRuntimeCache = { at: Date.now(), runtimes };
+    return runtimes;
+  })();
+
+  try {
+    return await jsRuntimePromise;
+  } finally {
+    jsRuntimePromise = null;
+  }
+}
+
 async function getStatus() {
   const [tool, ffmpeg] = await Promise.all([probeTool(), probeFfmpeg()]);
   const bundled = Boolean(tool && samePath(tool.path, bundledToolPath()));
@@ -978,14 +1033,6 @@ function lastMeaningfulError(stderr, code, signal) {
     || `yt-dlp exited with code ${code}${signal ? ` (${signal})` : ''}.`;
 }
 
-async function sha256File(file) {
-  const hash = crypto.createHash('sha256');
-  for await (const chunk of fs.createReadStream(file)) {
-    hash.update(chunk);
-  }
-  return hash.digest('hex');
-}
-
 async function fetchYtdlpChecksum(signal) {
   const response = await net.fetch(YTDLP_SUMS_URL, { redirect: 'follow', signal });
   if (!response.ok) {
@@ -998,16 +1045,149 @@ async function fetchYtdlpChecksum(signal) {
   return expected;
 }
 
-async function verifyYtdlpBinary(file, signal) {
-  const expected = await fetchYtdlpChecksum(signal);
-  const digest = await sha256File(file);
-  if (signal && signal.aborted) {
-    throw new Error('yt-dlp verification timed out.');
+/**
+ * Streams the latest official yt-dlp.exe from GitHub into a temp file next to
+ * the app-managed tool, verifying the bytes against the published SHA-256
+ * list. Shared by installTool and updateTool so updates never depend on
+ * yt-dlp's own self-updater (which downloads without progress and timed out
+ * on slower connections). The caller replaces the target with the returned
+ * temp file.
+ */
+async function downloadYtdlpRelease(timeoutMs = TOOL_INSTALL_TIMEOUT_MS) {
+  fs.mkdirSync(toolsDir(), { recursive: true });
+  const temp = `${bundledToolPath()}.download`;
+
+  // One deadline covers headers, the streamed body, checksum fetch, and
+  // hashing. A stalled body must not leave the caller stuck forever.
+  const controller = new AbortController();
+  let rejectDeadline = null;
+  const deadline = new Promise((_, reject) => {
+    rejectDeadline = reject;
+  });
+  const timer = setTimeout(() => {
+    controller.abort();
+    const error = new Error('yt-dlp download timed out.');
+    error.name = 'TimeoutError';
+    if (rejectDeadline) rejectDeadline(error);
+  }, timeoutMs);
+
+  try {
+    const response = await Promise.race([
+      net.fetch(YTDLP_WIN_URL, {
+        redirect: 'follow',
+        signal: controller.signal
+      }),
+      deadline
+    ]);
+
+    if (!response.ok || !response.body) {
+      throw new Error(`Download failed (HTTP ${response.status}).`);
+    }
+
+    const total = Number(response.headers.get('content-length')) || 0;
+    let received = 0;
+    let lastEmit = 0;
+    const reader = response.body.getReader();
+    const file = fs.createWriteStream(temp);
+    const hasher = crypto.createHash('sha256');
+    let writeError = null;
+    file.on('error', (error) => {
+      writeError = error;
+    });
+
+    try {
+      while (true) {
+        // Race a stalled read against the overall deadline so a dead
+        // connection cannot keep the caller stuck forever.
+        const { done, value } = await Promise.race([reader.read(), deadline]);
+        if (done) break;
+        const chunk = Buffer.from(value);
+        // Hash while writing so verification does not need a second full
+        // read of the downloaded executable.
+        hasher.update(chunk);
+        received += chunk.length;
+        if (!file.write(chunk)) {
+          await new Promise((resolve, reject) => {
+            if (writeError) {
+              reject(writeError);
+              return;
+            }
+            const onDrain = () => {
+              cleanup();
+              resolve();
+            };
+            const onError = (error) => {
+              cleanup();
+              reject(error);
+            };
+            const cleanup = () => {
+              file.off('drain', onDrain);
+              file.off('error', onError);
+            };
+            file.once('drain', onDrain);
+            file.once('error', onError);
+          });
+        }
+        if (Date.now() - lastEmit > 250) {
+          lastEmit = Date.now();
+          emit({
+            type: 'tool-progress',
+            percent: total ? Math.min(99, (received / total) * 100) : 0,
+            received,
+            total
+          });
+        }
+      }
+    } finally {
+      file.end();
+      await Promise.race([finished(file), deadline]);
+    }
+
+    // Verify the downloaded binary against yt-dlp's published SHA-256 list
+    // before it is ever executed.
+    const digest = hasher.digest('hex');
+    const expected = await Promise.race([
+      fetchYtdlpChecksum(controller.signal),
+      deadline
+    ]);
+    if (digest !== expected) {
+      throw new Error('yt-dlp checksum verification failed. The download may be corrupted.');
+    }
+
+    return temp;
+  } finally {
+    clearTimeout(timer);
   }
-  if (digest !== expected) {
-    throw new Error('yt-dlp checksum verification failed.');
+}
+
+/**
+ * Replaces the app-managed yt-dlp.exe with a verified download, retrying when
+ * Windows briefly locks the executable (antivirus scans, a stale process).
+ */
+async function replaceManagedTool(temp) {
+  const target = bundledToolPath();
+  try {
+    await replaceFileWithRetry(temp, target);
+  } catch (error) {
+    if (!isTransientReplaceError(error)) throw error;
+
+    // The target is still held open. A crashed download leaves yt-dlp.exe
+    // running, and Windows will not let a new image replace it. Clear a
+    // read-only attribute left by antivirus, stop only the app-managed
+    // copy, then retry with a longer backoff.
+    appendLog(`yt-dlp.exe is locked (${error.code}); checking for a stale process`);
+    try {
+      fs.chmodSync(target, 0o666);
+    } catch (chmodError) {}
+    const stopped = await stopStaleManagedTool(target);
+    if (stopped) await delay(500);
+    await replaceFileWithRetry(temp, target, {
+      delaysMs: [250, 500, 1000, 1500, 2000]
+    });
   }
-  return { expected, digest };
+  try {
+    if (process.platform !== 'win32') fs.chmodSync(target, 0o755);
+  } catch (error) {}
 }
 
 async function installTool() {
@@ -1025,132 +1205,8 @@ async function installTool() {
   emit({ type: 'tool-progress', percent: 0, phase: 'Starting download…' });
 
   try {
-    fs.mkdirSync(toolsDir(), { recursive: true });
-    const target = bundledToolPath();
-    const temp = `${target}.download`;
-
-    // One deadline covers headers, the streamed body, checksum fetch, and
-    // hashing. A stalled body must not leave `installing` stuck forever.
-    const controller = new AbortController();
-    let rejectDeadline = null;
-    const deadline = new Promise((_, reject) => {
-      rejectDeadline = reject;
-    });
-    const timer = setTimeout(() => {
-      controller.abort();
-      const error = new Error('yt-dlp download timed out.');
-      error.name = 'TimeoutError';
-      if (rejectDeadline) rejectDeadline(error);
-    }, TOOL_INSTALL_TIMEOUT_MS);
-
-    try {
-      const response = await Promise.race([
-        net.fetch(YTDLP_WIN_URL, {
-          redirect: 'follow',
-          signal: controller.signal
-        }),
-        deadline
-      ]);
-
-      if (!response.ok || !response.body) {
-        throw new Error(`Download failed (HTTP ${response.status}).`);
-      }
-
-      const total = Number(response.headers.get('content-length')) || 0;
-      let received = 0;
-      let lastEmit = 0;
-      const reader = response.body.getReader();
-      const file = fs.createWriteStream(temp);
-      const hasher = crypto.createHash('sha256');
-      let writeError = null;
-      file.on('error', (error) => {
-        writeError = error;
-      });
-
-      try {
-        while (true) {
-          // Race a stalled read against the overall deadline so a dead
-          // connection cannot keep `installing` true forever.
-          const { done, value } = await Promise.race([reader.read(), deadline]);
-          if (done) break;
-          const chunk = Buffer.from(value);
-          // Hash while writing so verification does not need a second full
-          // read of the downloaded executable.
-          hasher.update(chunk);
-          received += chunk.length;
-          if (!file.write(chunk)) {
-            await new Promise((resolve, reject) => {
-              if (writeError) {
-                reject(writeError);
-                return;
-              }
-              const onDrain = () => {
-                cleanup();
-                resolve();
-              };
-              const onError = (error) => {
-                cleanup();
-                reject(error);
-              };
-              const cleanup = () => {
-                file.off('drain', onDrain);
-                file.off('error', onError);
-              };
-              file.once('drain', onDrain);
-              file.once('error', onError);
-            });
-          }
-          if (Date.now() - lastEmit > 250) {
-            lastEmit = Date.now();
-            emit({
-              type: 'tool-progress',
-              percent: total ? Math.min(99, (received / total) * 100) : 0,
-              received,
-              total
-            });
-          }
-        }
-      } finally {
-        file.end();
-        await Promise.race([finished(file), deadline]);
-      }
-
-      // Verify the downloaded binary against yt-dlp's published SHA-256 list
-      // before it is ever executed.
-      const digest = hasher.digest('hex');
-      const expected = await Promise.race([
-        fetchYtdlpChecksum(controller.signal),
-        deadline
-      ]);
-      if (digest !== expected) {
-        throw new Error('yt-dlp checksum verification failed. The download may be corrupted.');
-      }
-    } finally {
-      clearTimeout(timer);
-    }
-
-    try {
-      await replaceFileWithRetry(temp, target);
-    } catch (error) {
-      if (!isTransientReplaceError(error)) throw error;
-
-      // The target is still held open. A crashed download leaves yt-dlp.exe
-      // running, and Windows will not let a new image replace it. Clear a
-      // read-only attribute left by antivirus, stop only the app-managed
-      // copy, then retry with a longer backoff.
-      appendLog(`yt-dlp.exe is locked (${error.code}); checking for a stale process`);
-      try {
-        fs.chmodSync(target, 0o666);
-      } catch (chmodError) {}
-      const stopped = await stopStaleManagedTool(target);
-      if (stopped) await delay(500);
-      await replaceFileWithRetry(temp, target, {
-        delaysMs: [250, 500, 1000, 1500, 2000]
-      });
-    }
-    try {
-      if (process.platform !== 'win32') fs.chmodSync(target, 0o755);
-    } catch (error) {}
+    const temp = await downloadYtdlpRelease();
+    await replaceManagedTool(temp);
 
     probeCache = { at: 0, tool: null };
     const tool = await probeTool(true);
@@ -1184,16 +1240,35 @@ async function installTool() {
   }
 }
 
-function summarizeUpdateFailure(error, stderr) {
-  if (error && error.killed) {
-    return 'yt-dlp did not finish updating within 120 seconds.';
+// The release tag looks like "2026.12.12"; the running binary reports the
+// same date-based version, so a date match is a version match.
+function normalizeYtdlpVersion(value) {
+  const match = String(value == null ? '' : value).match(/\d{4}\.\d{2}\.\d{2}/);
+  return match ? match[0] : String(value == null ? '' : value).trim();
+}
+
+// Latest-release lookup is best-effort: on any failure the caller falls back
+// to downloading the release binary and comparing the probed version.
+async function fetchLatestYtdlpTag() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await net.fetch(YTDLP_LATEST_API, {
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'YT-Music-Desktop'
+      }
+    });
+    if (!response.ok) return '';
+    const payload = await response.json();
+    return String((payload && payload.tag_name) || '');
+  } catch (error) {
+    return '';
+  } finally {
+    clearTimeout(timer);
   }
-  const lines = String(stderr || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const errorLine = lines.slice().reverse().find((line) => /^ERROR:/i.test(line));
-  return errorLine
-    || lines.slice(-1)[0]
-    || (error && error.message)
-    || 'Could not update yt-dlp.';
 }
 
 async function updateTool() {
@@ -1216,115 +1291,93 @@ async function updateTool() {
   }
 
   // Lock out installTool (and any future caller) while probing/updating, so a
-  // concurrent install cannot replace the executable under -U.
+  // concurrent install cannot replace the executable underneath the update.
   updating = true;
-  let tool = null;
+  let previous = null;
   try {
-    tool = await probeTool();
+    previous = await probeTool();
   } catch (error) {
     updating = false;
     throw error;
   }
-  if (!tool) {
+  if (!previous) {
     updating = false;
     const info = recordError('yt-dlp was not found.');
     return { ok: false, error: 'tool-missing', message: info.message, version: null };
   }
-  if (!samePath(tool.path, bundledToolPath())) {
+  if (!samePath(previous.path, bundledToolPath())) {
     updating = false;
     return {
       ok: false,
       error: 'managed',
       message: 'This yt-dlp is managed outside the app. Update it with its package manager or the tool that installed it.',
-      version: tool.version
+      version: previous.version
     };
   }
 
   try {
-    let stdout = '';
-    let stderr = '';
-    try {
-      const result = await execFileAsync(tool.path, ['--ignore-config', '-U'], {
-        windowsHide: true,
-        timeout: 120000,
-        encoding: 'utf8',
-        maxBuffer: 1024 * 1024
-      });
-      stdout = String(result.stdout || '');
-      stderr = String(result.stderr || '');
-    } catch (error) {
-      stderr = String((error && error.stderr) || '') || error.message;
-      probeCache = { at: 0, tool: null };
-      let fresh = null;
-      try {
-        fresh = await probeTool(true);
-      } catch (probeError) {}
-      const message = summarizeUpdateFailure(error, stderr);
-      recordError(message, { title: 'yt-dlp update' });
-      emit({
-        type: 'tool-update-error',
-        message,
-        version: fresh ? fresh.version : null
-      });
-      return { ok: false, error: 'update-failed', message, version: fresh ? fresh.version : null };
+    // yt-dlp's own self-updater (-U) is not used: it downloads without
+    // progress and its hard 120-second budget timed out on slower
+    // connections. Instead the latest release is downloaded directly and
+    // checksum-verified, exactly like a fresh install. Check the release tag
+    // first so an up-to-date install does not re-download ~23 MB.
+    const latestTag = await fetchLatestYtdlpTag();
+    if (latestTag && normalizeYtdlpVersion(latestTag) === normalizeYtdlpVersion(previous.version)) {
+      const version = previous.version;
+      const message = `yt-dlp is up to date (v${version}, checksum verified on install).`;
+      appendLog(message);
+      emit({ type: 'tool-updated', version, message, upToDate: true });
+      return { ok: true, version, message, upToDate: true };
     }
+
+    emit({ type: 'tool-progress', percent: 0, phase: 'Downloading update…' });
+    const temp = await downloadYtdlpRelease(TOOL_UPDATE_TIMEOUT_MS);
+    await replaceManagedTool(temp);
 
     probeCache = { at: 0, tool: null };
     const fresh = await probeTool(true);
     const version = fresh && fresh.version ? fresh.version : null;
-
-    const failVerification = (reason) => {
-      // Never leave an unverified executable in the active tool path. Move it
-      // aside so later downloads fail closed until a verified copy is installed.
-      try {
-        const target = bundledToolPath();
-        if (fs.existsSync(target)) {
-          const quarantine = `${target}.unverified-${Date.now()}`;
-          fs.renameSync(target, quarantine);
-          appendLog(`quarantined unverified yt-dlp as ${quarantine}`);
-        }
-      } catch (error) {
-        appendLog(`could not quarantine unverified yt-dlp: ${error.message}`);
-      }
-      probeCache = { at: 0, tool: null };
-      const message = `${reason} Reinstall yt-dlp from the Offline panel if downloads keep failing.`;
+    if (!fresh || !version) {
+      const message = 'yt-dlp did not start after updating. Reinstall yt-dlp from the Offline panel if downloads keep failing.';
       recordError(message, { title: 'yt-dlp update' });
       emit({ type: 'tool-update-error', message, version });
       return { ok: false, error: 'verify-failed', message, version };
-    };
-
-    if (!fresh) {
-      return failVerification('yt-dlp did not start after updating.');
-    }
-    if (!version) {
-      return failVerification('yt-dlp did not report a version after updating.');
     }
     if (!samePath(fresh.path, bundledToolPath())) {
-      return failVerification('yt-dlp no longer resolves to the app-managed tool after updating.');
+      const message = 'yt-dlp no longer resolves to the app-managed tool after updating.';
+      recordError(message, { title: 'yt-dlp update' });
+      emit({ type: 'tool-update-error', message, version });
+      return { ok: false, error: 'verify-failed', message, version };
     }
 
-    // Do not trust a self-updated executable just because it starts. Verify
-    // the bytes against yt-dlp's published SHA-256 list. A failed check keeps
-    // the binary in place; the user can reinstall from the Offline panel.
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), TOOL_VERIFY_TIMEOUT_MS);
-    try {
-      await verifyYtdlpBinary(fresh.path, controller.signal);
-    } catch (error) {
-      const reason = (error && error.message) || 'yt-dlp checksum verification failed.';
-      return failVerification(reason);
-    } finally {
-      clearTimeout(timer);
-    }
-
-    const alreadyCurrent = /up to date|already (?:the )?(?:latest|current)/i.test(`${stdout}\n${stderr}`);
-    const message = alreadyCurrent
+    const upToDate = normalizeYtdlpVersion(version) === normalizeYtdlpVersion(previous.version);
+    const message = upToDate
       ? `yt-dlp is up to date (v${version}, checksum verified).`
       : `yt-dlp updated to v${version} (checksum verified).`;
 
     appendLog(message);
-    emit({ type: 'tool-updated', version, message });
-    return { ok: true, version, message };
+    emit({ type: 'tool-updated', version, message, upToDate });
+    return { ok: true, version, message, upToDate };
+  } catch (error) {
+    try {
+      fs.unlinkSync(`${bundledToolPath()}.download`);
+    } catch (cleanupError) {}
+    const aborted = Boolean(error) && (
+      error.name === 'AbortError'
+      || error.name === 'TimeoutError'
+      || /aborted|timed out|timeout/i.test(String(error.message || ''))
+    );
+    const locked = isTransientReplaceError(error);
+    let message = (error && error.message) || 'Could not update yt-dlp.';
+    if (aborted) {
+      message = 'yt-dlp download timed out. Check your connection and try again.';
+    } else if (locked) {
+      message = 'Windows is still using yt-dlp.exe. Close any other YT Music Desktop window, wait a few seconds for Windows Security to finish, then try again.';
+      appendLog(`could not replace yt-dlp.exe (${error.code || 'unknown'}): ${error.message}`);
+    }
+    recordError(message, { title: 'yt-dlp update' });
+    emit({ type: 'tool-update-error', message, version: previous ? previous.version : null });
+    return { ok: false, error: 'update-failed', message, version: previous ? previous.version : null };
   } finally {
     updating = false;
   }
@@ -1780,7 +1833,8 @@ async function start(meta, options = {}) {
     embedMetadata,
     embedThumbnail,
     sponsorblock,
-    sponsorBlockCategories
+    sponsorBlockCategories,
+    jsRuntimes: await probeJsRuntimes()
   });
 
   if (ffmpeg) args.push('--ffmpeg-location', ffmpeg.path);
