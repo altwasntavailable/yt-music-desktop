@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.4 — 2026-12-23
+
+### Changed
+
+- Updates are now much smaller in the future: installers are built with
+  `differentialPackage: "store-asar"`, which stores the app code uncompressed
+  and blockmaps it with fine-grained chunks. The auto-updater already
+  downloads only changed blocks; with this mode a small code change costs
+  around 0.2% of the app package instead of re-downloading the whole
+  compressed archive. The installer itself grows slightly in exchange. The
+  first update from a build without this mode re-downloads the app package
+  once (block boundaries change), then subsequent updates are tiny.
+
 ## 1.3.3 — 2026-12-23
 
 ### Fixed

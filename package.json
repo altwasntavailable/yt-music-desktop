@@ -1,6 +1,6 @@
 {
   "name": "yt-music-desktop",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "description": "Unofficial YouTube Music desktop app for Windows with ad blocking, offline M4A/MP3/MP4 downloads, an offline library, lyrics, equalizer, SponsorBlock, and tray playback.",
   "main": "src/main/main.js",
   "author": "ALT (altwasntavailable)",
@@ -71,6 +71,7 @@
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
       "deleteAppDataOnUninstall": false,
+      "differentialPackage": "store-asar",
       "artifactName": "YT-Music-Desktop-Setup-${version}.${ext}"
     },
     "portable": {
