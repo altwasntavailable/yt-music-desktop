@@ -17,7 +17,7 @@
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",
-    "test": "node --test test/download-utils.test.js test/desktop-integration.test.js test/fs-utils.test.js",
+    "test": "node --test test/download-utils.test.js test/desktop-integration.test.js test/fs-utils.test.js test/scrobble.test.js",
     "icons": "node scripts/generate-icons.js",
     "pack": "npm run icons && electron-builder --dir",
     "dist": "npm run icons && electron-builder --win nsis --publish never",

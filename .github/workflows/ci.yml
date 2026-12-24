@@ -36,12 +36,14 @@ jobs:
           node --check src/main/tray.js
           node --check src/main/config.js
           node --check src/main/discord.js
+          node --check src/main/scrobble.js
           node --check src/main/lyrics.js
           node --check src/main/sponsorblock.js
           node --check src/main/updater.js
           node --check src/main/browser-auth.js
           node --check src/preload/chrome-preload.js
           node --check src/renderer/app.js
+          node --check src/renderer/mini.js
           node --check scripts/generate-icons.js
 
       - name: Unit tests

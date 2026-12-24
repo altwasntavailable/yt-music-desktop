@@ -540,6 +540,19 @@
                     <button class="btn small" id="btn-sleep-timer">Start</button>
                   </div>
                 </div>
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-label">Global playback hotkeys</div>
+                    <div class="setting-desc">Control playback from any app with Ctrl+Alt+Space, Ctrl+Alt+→, and Ctrl+Alt+←. Change them below.</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="set-hotkeys-enabled"><span></span></label>
+                </div>
+                <div class="input-row" id="hotkey-inputs">
+                  <input class="input" id="set-hotkey-play-pause" placeholder="Play / pause" autocomplete="off" spellcheck="false">
+                  <input class="input" id="set-hotkey-next" placeholder="Next track" autocomplete="off" spellcheck="false">
+                  <input class="input" id="set-hotkey-previous" placeholder="Previous track" autocomplete="off" spellcheck="false">
+                </div>
+                <div class="help-text">Use Electron accelerator syntax like <kbd>Ctrl+Alt+Space</kbd>. Leave the app running in the tray and the hotkeys keep working. If a combination is taken by another app, the app tells you here.</div>
               </div>
 
               <div class="setting-section">
@@ -568,6 +581,48 @@
                   </div>
                   <div class="help-text">Optional. Create an app at <button class="link-btn" id="btn-discord-portal">discord.com/developers/applications</button> if you want a custom name or icon.</div>
                 </details>
+              </div>
+
+              <div class="setting-section">
+                <h3>Scrobbling</h3>
+                <div class="discord-connect">
+                  <div class="discord-copy">
+                    <div class="setting-label">Record listening history</div>
+                    <div class="setting-desc">Send the tracks you play to your Last.fm or ListenBrainz profile. Tracks count after half their length (up to 4 minutes).</div>
+                  </div>
+                  <button class="btn primary" id="btn-scrobble-connect">Connect</button>
+                </div>
+                <div class="status discord-status">
+                  <span class="status-dot" id="scrobble-dot"></span>
+                  <span id="scrobble-status">Not connected</span>
+                </div>
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-label">Service</div>
+                    <div class="setting-desc">Choose where your scrobbles go.</div>
+                  </div>
+                  <select class="select compact" id="set-scrobble-service" aria-label="Scrobble service">
+                    <option value="lastfm">Last.fm</option>
+                    <option value="listenbrainz">ListenBrainz</option>
+                  </select>
+                </div>
+                <div id="scrobble-lastfm-fields">
+                  <div class="input-row">
+                    <input class="input" id="set-scrobble-lfm-key" placeholder="API key" autocomplete="off" spellcheck="false">
+                    <input class="input" id="set-scrobble-lfm-secret" placeholder="Shared secret" autocomplete="off" spellcheck="false">
+                  </div>
+                  <div class="input-row">
+                    <input class="input" id="set-scrobble-lfm-username" placeholder="Last.fm username" autocomplete="username" spellcheck="false">
+                    <input class="input" id="set-scrobble-lfm-password" type="password" placeholder="Last.fm password" autocomplete="current-password">
+                  </div>
+                  <div class="help-text">Create free API credentials at <button class="link-btn" id="btn-scrobble-lfm-portal">last.fm/api</button>, then use them here. Your password is used once to sign in and is never stored.</div>
+                </div>
+                <div id="scrobble-listenbrainz-fields" hidden>
+                  <div class="input-row">
+                    <input class="input" id="set-scrobble-lb-token" placeholder="User token" autocomplete="off" spellcheck="false">
+                  </div>
+                  <div class="help-text">Get your user token at <button class="link-btn" id="btn-scrobble-lb-portal">listenbrainz.org/profile</button>, then paste it here.</div>
+                </div>
               </div>
 
               <div class="setting-section">

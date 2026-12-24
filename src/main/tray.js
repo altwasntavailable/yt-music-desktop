@@ -100,6 +100,12 @@ class TrayController {
         label: 'Previous track',
         click: () => this.options.onCommand('previous')
       },
+      {
+        label: 'Mini player',
+        click: () => {
+          if (this.options.onToggleMini) this.options.onToggleMini();
+        }
+      },
       { type: 'separator' },
       {
         label: 'Offline downloads',

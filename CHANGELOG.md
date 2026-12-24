@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Scrobbling** — record listening history on **Last.fm** or **ListenBrainz**
+  from **Settings → Scrobbling**. Tracks scrobble after half their length (up
+  to 4 minutes); ads, tracks under 30 seconds, and tracks without an artist are
+  ignored, and replaying a track from the top counts as a new listen. Offline
+  playback scrobbles too. Last.fm uses API credentials you create at
+  last.fm/api — the password is used once for sign-in and never stored, only
+  the session key is kept. ListenBrainz needs just a user token. Diagnostics
+  reports redact the scrobble credentials.
+- **Mini player** — a compact, always-on-top window with artwork, a live seek
+  bar, and playback controls, opened from the tray's **Mini player** entry. It
+  keeps working while the main window is hidden, and remembers its position.
+- **Global playback hotkeys** — optional Ctrl+Alt+Space, Ctrl+Alt+→, and
+  Ctrl+Alt+← shortcuts (configurable under **Settings → Desktop**) control
+  playback from any app, including while the app sits in the tray. Failed
+  registrations are reported so conflicts with other apps are visible.
+
 ## 1.3.4 — 2026-12-23
 
 ### Changed

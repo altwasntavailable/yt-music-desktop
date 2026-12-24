@@ -11,6 +11,7 @@ const {
   Menu,
   clipboard,
   dialog,
+  globalShortcut,
   nativeTheme,
   powerMonitor,
   powerSaveBlocker,
@@ -27,6 +28,7 @@ const downloads = require('./downloads');
 const sponsorblock = require('./sponsorblock');
 const updater = require('./updater');
 const { DiscordPresence } = require('./discord');
+const { ScrobbleManager } = require('./scrobble');
 const { TrayController } = require('./tray');
 const { createDesktopIntegration } = require('./desktop-integration');
 const {
@@ -46,6 +48,7 @@ const IS_DEV = process.argv.includes('--dev');
 const SCREENSHOT_PATH = getArgValue('--screenshot=');
 const DUMP_DOM_PATH = getArgValue('--dump-dom=');
 const OPEN_DRAWER = getArgValue('--open-drawer=');
+const OPEN_MINI = process.argv.includes('--open-mini');
 const AUTOPLAY_TEST = process.argv.includes('--autoplay-test');
 const CLICK_SIGNIN_TEST = process.argv.includes('--click-signin-test');
 const BROWSER_AUTH_TEST = process.argv.includes('--browser-auth-test');
@@ -135,6 +138,8 @@ let mainWindow = null;
 let guestContents = null;
 let tray = null;
 let discord = null;
+let scrobbler = null;
+let miniWindow = null;
 let isQuitting = false;
 let powerBlockerId = null;
 let downloadPowerBlockerId = null;
@@ -211,6 +216,182 @@ function sendToRenderer(channel, payload) {
 
 function sendCommand(type) {
   sendToRenderer('app:command', { type });
+}
+
+/* ---------- Global playback hotkeys ---------- */
+
+const HOTKEY_COMMANDS = {
+  playPause: 'play-pause',
+  next: 'next',
+  previous: 'previous'
+};
+
+// Registers the configured accelerators and reports any that Windows refused
+// (usually because another application already owns the combination).
+function applyHotkeys(settings = {}) {
+  globalShortcut.unregisterAll();
+  const failures = [];
+  if (!settings.enabled) return { failures };
+
+  for (const [key, command] of Object.entries(HOTKEY_COMMANDS)) {
+    const accelerator = String(settings[key] || '').trim();
+    if (!accelerator) continue;
+    try {
+      const registered = globalShortcut.register(accelerator, () => sendCommand(command));
+      if (!registered) failures.push({ accelerator, reason: 'in use by another app' });
+    } catch (error) {
+      failures.push({ accelerator, reason: error.message });
+    }
+  }
+  return { failures };
+}
+
+/* ---------- Mini player ---------- */
+
+const MINI_WIDTH = 420;
+const MINI_HEIGHT = 152;
+const MINI_MARGIN = 16;
+
+function sendMiniState(state) {
+  if (!miniWindow || miniWindow.isDestroyed() || !miniWindow.isVisible()) return;
+  try {
+    miniWindow.webContents.send('mini:state', state);
+  } catch (error) {
+    // The mini window may be closing.
+  }
+}
+
+function defaultMiniBounds() {
+  const saved = config.get().window.mini || {};
+  if (Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
+    return { x: saved.x, y: saved.y };
+  }
+  const workArea = screen.getPrimaryDisplay().workArea;
+  return {
+    x: workArea.x + workArea.width - MINI_WIDTH - MINI_MARGIN,
+    y: workArea.y + workArea.height - MINI_HEIGHT - MINI_MARGIN
+  };
+}
+
+function saveMiniBounds() {
+  if (!miniWindow || miniWindow.isDestroyed()) return;
+  const [x, y] = miniWindow.getPosition();
+  const current = config.get().window.mini || {};
+  if (current.x === x && current.y === y) return;
+  config.update({ window: { mini: { x, y } } });
+}
+
+function createMiniWindow() {
+  miniWindow = new BrowserWindow({
+    ...defaultMiniBounds(),
+    width: MINI_WIDTH,
+    height: MINI_HEIGHT,
+    show: false,
+    frame: false,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    hasShadow: true,
+    backgroundColor: '#030303',
+    title: 'YT Music Desktop — Mini player',
+    icon: path.join(__dirname, '../../assets/icon.png'),
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/chrome-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+      spellcheck: false,
+      devTools: IS_DEV
+    }
+  });
+
+  miniWindow.setMenuBarVisibility(false);
+  miniWindow.webContents.setBackgroundThrottling(false);
+  miniWindow.webContents.setWindowOpenHandler(({ url }) => {
+    openExternal(url);
+    return { action: 'deny' };
+  });
+  miniWindow.webContents.on('did-finish-load', () => {
+    console.log('[mini] Mini player window loaded.');
+  });
+  miniWindow.webContents.on('render-process-gone', (event, details) => {
+    if (isQuitting || details.reason === 'clean-exit') return;
+    console.error('[mini] Mini player renderer gone:', details.reason, details.exitCode);
+  });
+
+  miniWindow.on('close', (event) => {
+    if (isQuitting) return;
+    event.preventDefault();
+    miniWindow.hide();
+    saveMiniBounds();
+  });
+  miniWindow.on('move', saveMiniBounds);
+  miniWindow.on('closed', () => {
+    miniWindow = null;
+  });
+  miniWindow.once('ready-to-show', () => {
+    if (miniWindow && !miniWindow.isDestroyed()) {
+      miniWindow.show();
+      sendMiniState(lastPlayerState);
+    }
+  });
+
+  miniWindow.loadFile(path.join(__dirname, '../renderer/mini.html'));
+}
+
+function toggleMiniPlayer() {
+  if (!miniWindow || miniWindow.isDestroyed()) {
+    createMiniWindow();
+    return;
+  }
+  if (miniWindow.isVisible()) {
+    miniWindow.hide();
+    saveMiniBounds();
+  } else {
+    miniWindow.show();
+    sendMiniState(lastPlayerState);
+  }
+}
+
+function isMiniSender(event) {
+  return Boolean(
+    event
+    && miniWindow
+    && !miniWindow.isDestroyed()
+    && event.sender === miniWindow.webContents
+  );
+}
+
+function registerMiniIpc() {
+  ipcMain.handle('mini:get-state', (event) => {
+    if (!isMiniSender(event)) return null;
+    return lastPlayerState;
+  });
+  ipcMain.handle('mini:command', (event, action) => {
+    if (!isMiniSender(event)) return false;
+    if (['play-pause', 'next', 'previous'].includes(action)) {
+      sendCommand(action);
+      return true;
+    }
+    return false;
+  });
+  ipcMain.handle('mini:close', (event) => {
+    if (!isMiniSender(event)) return false;
+    if (miniWindow && !miniWindow.isDestroyed()) {
+      miniWindow.hide();
+      saveMiniBounds();
+    }
+    return true;
+  });
+  ipcMain.handle('mini:open-main', (event) => {
+    if (!isMiniSender(event)) return false;
+    showWindow();
+    return true;
+  });
 }
 
 /* ---------- Renderer health / recovery ---------- */
@@ -1550,6 +1731,8 @@ function handlePlayerState(raw) {
   lastPlayerState = state;
   if (tray) tray.update(state);
   if (discord) discord.setState(state);
+  if (scrobbler) scrobbler.setState(state);
+  sendMiniState(state);
   if (desktopIntegration) {
     desktopIntegration.update(state);
     desktopIntegration.notifyTrackChange(state, Boolean(config.get().notifications));
@@ -1750,6 +1933,12 @@ function registerIpc() {
     if (patch && Object.prototype.hasOwnProperty.call(patch, 'discord') && discord) {
       discord.configure(next.discord);
     }
+    if (patch && Object.prototype.hasOwnProperty.call(patch, 'scrobble') && scrobbler) {
+      scrobbler.configure(next.scrobble);
+    }
+    if (patch && Object.prototype.hasOwnProperty.call(patch, 'hotkeys')) {
+      applyHotkeys(next.hotkeys);
+    }
     if (patch && Object.prototype.hasOwnProperty.call(patch, 'preventSleep')) {
       updatePowerBlocker(lastPlayerState);
     }
@@ -1870,6 +2059,13 @@ function registerIpc() {
   handle('app:copy-diagnostics', async () => {
     const settings = JSON.parse(JSON.stringify(config.get()));
     if (settings.discord) delete settings.discord.clientId;
+    if (settings.scrobble) {
+      if (settings.scrobble.lastfm) {
+        delete settings.scrobble.lastfm.secret;
+        delete settings.scrobble.lastfm.sessionKey;
+      }
+      if (settings.scrobble.listenbrainz) delete settings.scrobble.listenbrainz.token;
+    }
     const status = await downloads.getStatus().catch((error) => ({ error: error.message }));
     const info = {
       app: app.getVersion(),
@@ -1978,6 +2174,44 @@ function registerIpc() {
     return discord ? discord.getStatus() : null;
   });
 
+  handle('scrobble:status', () => (
+    scrobbler
+      ? scrobbler.getStatus()
+      : { enabled: false, connected: false, error: 'Scrobbling is not initialized.' }
+  ));
+  handle('scrobble:connect', async (event, payload) => {
+    if (!scrobbler) return { ok: false, error: 'Scrobbling is not initialized.' };
+    const result = await scrobbler.connect(payload || {});
+    if (result.ok && result.persist) {
+      config.update({ scrobble: { enabled: true, ...result.persist } });
+      scrobbler.configure(config.get().scrobble);
+    }
+    return result;
+  });
+  handle('scrobble:disconnect', () => {
+    if (!scrobbler) return scrobbler === null ? null : scrobbler.getStatus();
+    const next = config.get().scrobble;
+    config.update({
+      scrobble: {
+        enabled: false,
+        lastfm: {
+          apiKey: next.lastfm.apiKey,
+          secret: next.lastfm.secret,
+          username: next.lastfm.username,
+          sessionKey: ''
+        },
+        listenbrainz: { token: '', username: '' }
+      }
+    });
+    scrobbler.configure(config.get().scrobble);
+    return scrobbler.getStatus();
+  });
+
+  handle('hotkeys:reapply', () => {
+    const result = applyHotkeys(config.get().hotkeys);
+    return { enabled: Boolean(config.get().hotkeys.enabled), ...result };
+  });
+
   ipcMain.on('player:state', (event, state) => {
     if (!isMainSender(event)) return;
     handlePlayerState(state);
@@ -1991,6 +2225,9 @@ function scheduleDebugCapture() {
   if (OPEN_DRAWER) {
     const command = OPEN_DRAWER === 'eq' ? 'toggle-equalizer' : `toggle-${OPEN_DRAWER}`;
     setTimeout(() => sendCommand(command), 1800);
+  }
+  if (OPEN_MINI) {
+    setTimeout(() => toggleMiniPlayer(), 1200);
   }
   if (AUTOPLAY_TEST) {
     setTimeout(() => sendCommand('autoplay-test'), 1900);
@@ -2100,6 +2337,7 @@ function createTray() {
         sendCommand(type);
       }
     },
+    onToggleMini: toggleMiniPlayer,
     onQuit: quitApp
   });
 }
@@ -2112,6 +2350,7 @@ function bootstrap() {
 
   setupSession();
   registerIpc();
+  registerMiniIpc();
   setupMediaProtocol();
   startProcessWatchdog();
   downloads.init((payload) => {
@@ -2176,6 +2415,13 @@ function bootstrap() {
   discord = new DiscordPresence((status) => sendToRenderer('discord:status', status));
   discord.configure(config.get().discord);
 
+  scrobbler = new ScrobbleManager({
+    onStatus: (status) => sendToRenderer('scrobble:status', status)
+  });
+  scrobbler.configure(config.get().scrobble);
+
+  applyHotkeys(config.get().hotkeys);
+
   updater.startPeriodicChecks();
 
   if (BROWSER_AUTH_TEST) {
@@ -2231,6 +2477,14 @@ app.on('before-quit', (event) => {
   downloads.shutdown();
   config.flush();
   if (discord) discord.destroy();
+  if (scrobbler) scrobbler.destroy();
+  if (miniWindow && !miniWindow.isDestroyed()) {
+    miniWindow.destroy();
+    miniWindow = null;
+  }
+  try {
+    globalShortcut.unregisterAll();
+  } catch (error) {}
   if (tray) tray.destroy();
   if (powerBlockerId !== null) {
     powerSaveBlocker.stop(powerBlockerId);

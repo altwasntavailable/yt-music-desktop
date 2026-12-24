@@ -62,6 +62,9 @@ Download **[the latest release](https://github.com/altwasntavailable/yt-music-de
 
 - **Ad blocking** — network filtering plus automatic ad skipping, with overlays hidden. Best-effort; see [Ad blocking](#ad-blocking).
 - **Offline downloads** - save the current track or playlist as M4A (original audio), MP3 (128-320 kbps or best VBR), or MP4 (480p-1080p or best) with yt-dlp, then play them from the searchable **Offline** library. See [Download options](#download-options).
+- **Scrobbling** — record your listening history on **Last.fm** or **ListenBrainz**. Tracks count after half their length (up to 4 minutes). See [Scrobbling](#scrobbling).
+- **Mini player** — a compact always-on-top window with artwork, seek progress, and playback controls that floats over other apps. Open it from the tray.
+- **Global playback hotkeys** — Ctrl+Alt+Space, Ctrl+Alt+→, and Ctrl+Alt+← control playback from any app, even while the window is hidden in the tray. See [Playback extras](#playback-extras).
 - **Offline-first** - if YouTube Music fails to load or the player crashes, the error screen offers the **Offline library**, so downloaded music stays playable without the page.
 - **No "Still watching?" interruptions** — automatically dismisses YouTube's “Still watching?” / “Video paused” prompt and resumes playback.
 - **Your real YouTube Music library** — sign in with Google and use your playlists, liked songs, home feed, search, radio, and queue.
@@ -168,6 +171,12 @@ Open **Settings → Playback**:
 
 Fade and normalization share the equalizer's audio graph. If either option is enabled while the equalizer is off, the app still creates the graph in the background.
 
+Open **Settings → Desktop** for **Global playback hotkeys**:
+
+- Turn the switch on to control playback from any app with **Ctrl+Alt+Space** (play/pause), **Ctrl+Alt+→** (next), and **Ctrl+Alt+←** (previous). They keep working while the app sits in the tray.
+- Change any combination in the three boxes using Electron accelerator syntax (for example `Ctrl+Shift+Space`). If Windows rejects a combination because another app owns it, the app shows which one failed.
+- Offline playback follows the same hotkeys.
+
 ## SponsorBlock
 
 SponsorBlock is enabled by default. Open **Settings → SponsorBlock** to choose which segment categories are skipped:
@@ -238,6 +247,18 @@ Installed builds check for updates a minute after launch and then once a day. Op
 
 To publish updates, set the `build.publish` fields in `package.json` to your GitHub repository (owner/repo), then build with `npm run dist` and upload the generated installer, blockmap, and `latest.yml` to a release. This repository is configured for `altwasntavailable/yt-music-desktop`. For a generic HTTPS host instead, launch the app with `YTMD_UPDATE_URL=https://your-host/updates/`; the variable is read at runtime. Only HTTPS feed URLs are accepted (plain HTTP is allowed for localhost). In development, update checks are disabled because there is no installed `app-update.yml`.
 
+## Scrobbling
+
+Open **Settings → Scrobbling** to record your listening history on **Last.fm** or **ListenBrainz**:
+
+- **Last.fm** — create free API credentials at [last.fm/api](https://www.last.fm/api), then enter the API key, shared secret, username, and password and click **Connect**. The password is used once to obtain a session key and is never stored; only the session key and username are kept.
+- **ListenBrainz** — get your user token from [listenbrainz.org/profile](https://listenbrainz.org/profile/), paste it in, and click **Connect**.
+- The status line shows the connected account and the last track submitted. Click **Disconnect** to stop and forget the session (ListenBrainz) or session key (Last.fm).
+- A track is scrobbled once it has played for half its length or 4 minutes, whichever comes first. Tracks shorter than 30 seconds, ads, and tracks without an artist are ignored. Replaying a track from the start counts as a new listen.
+- Offline playback scrobbles too.
+
+Scrobbling sends the track title, artist, album, duration, and timestamp to the service you connect. See [PRIVACY.md](PRIVACY.md).
+
 ## Discord Rich Presence
 
 1. Start Discord.
@@ -253,8 +274,12 @@ The connection is automatic: once connected, the app reconnects when Discord res
 
 - The **X** button hides the app to the tray and keeps playback alive.
 - Click the tray icon to bring the window back.
-- Right-click the tray icon for Play/Pause, Next, Previous, Lyrics, Equalizer, Settings, and Quit.
+- Right-click the tray icon for Play/Pause, Next, Previous, Mini player, Lyrics, Equalizer, Settings, and Quit.
 - Disable **Close to tray** in Settings if you want the X button to quit instead.
+
+### Mini player
+
+Choose **Mini player** from the tray menu to open a compact, always-on-top window with artwork, a live seek bar, and play/pause, previous, and next controls. It floats above other apps and keeps working while the main window is hidden. Click **Close** (or use the tray again) to hide it; the expand button brings the main window back. Its position is remembered between sessions.
 
 ## Windows desktop integration
 
@@ -286,6 +311,7 @@ The report is copied to the clipboard; nothing is uploaded. Review it before pos
 | `F11` | Fullscreen |
 | `Alt+Left` | Go back in the embedded player |
 | `Esc` | Close the open drawer, download dialog, or download menu |
+| `Ctrl+Alt+Space` / `Ctrl+Alt+→` / `Ctrl+Alt+←` | Global play/pause, next, previous from any app (enable under Settings → Desktop) |
 
 The offline player's previous/next, shuffle, and repeat controls are buttons in the offline bar; they do not have app keyboard shortcuts. Hardware media keys work through the Windows media session.
 
@@ -323,12 +349,16 @@ src/main/sponsorblock.js     SponsorBlock segment lookup and cache
 src/main/updater.js          electron-updater integration
 src/main/lyrics.js           LRCLIB lookup, matching, and cache
 src/main/discord.js          Discord Rich Presence client
+src/main/scrobble.js         Last.fm / ListenBrainz scrobbling
 src/main/tray.js             Tray icon and menu
 src/preload/chrome-preload.js  Safe IPC bridge for the desktop chrome
 src/renderer/index.html      Desktop chrome + drawer UI
 src/renderer/styles.css      YT Music-inspired theme
 src/renderer/app.js          Player polling, lyrics UI, equalizer, settings, offline UI
-test/                        Node unit tests for download helpers and desktop integration
+src/renderer/mini.html       Mini player window
+src/renderer/mini.css        Mini player theme
+src/renderer/mini.js         Mini player logic
+test/                        Node unit tests for download helpers, desktop integration, and scrobbling
 scripts/generate-icons.js    Icon generator
 assets/                      App and tray icons
 assets/thumbar/              Taskbar thumbnail toolbar icons
@@ -359,6 +389,7 @@ packaging/winget/            Winget manifest for package-manager installs
 - Browser sign-in requires Chrome, Edge, Brave, or Vivaldi for automatic session import. Edge is included with Windows. The app never sees your password. If you choose to import an existing session, the app reads a temporary copy of the browser's cookie database and imports only Google/YouTube cookies; the real browser profile is not modified.
 - Google may occasionally change its sign-in or YouTube Music internals. Since this app wraps the official player, most site updates are picked up automatically.
 - Discord Rich Presence uses a shared public **YouTube Music** Discord application by default. You can use your own Application ID under **Settings → Discord → Advanced** if you prefer a custom name or icon.
+- Scrobbling to **Last.fm** requires free API credentials you create at last.fm/api; the app does not ship with an API key. ListenBrainz needs only a user token from your profile page. Disconnect at any time under **Settings → Scrobbling**.
 - The current installer is not code-signed. Releases include SHA-256 checksums, but Windows SmartScreen may still warn. Code signing can be enabled later by configuring the standard electron-builder `CSC_LINK` / `CSC_KEY_PASSWORD` environment variables.
 
 ## Troubleshooting

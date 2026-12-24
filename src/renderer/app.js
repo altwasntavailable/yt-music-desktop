@@ -41,6 +41,21 @@ const discordRetryBtn = $('#btn-discord-retry');
 const discordCustomInput = $('#set-discord-custom');
 const discordIdInput = $('#set-discord-id');
 const discordSaveBtn = $('#set-discord-save');
+const scrobbleStatusText = $('#scrobble-status');
+const scrobbleDot = $('#scrobble-dot');
+const scrobbleConnectBtn = $('#btn-scrobble-connect');
+const scrobbleServiceSelect = $('#set-scrobble-service');
+const scrobbleLfmFields = $('#scrobble-lastfm-fields');
+const scrobbleLbFields = $('#scrobble-listenbrainz-fields');
+const scrobbleLfmKey = $('#set-scrobble-lfm-key');
+const scrobbleLfmSecret = $('#set-scrobble-lfm-secret');
+const scrobbleLfmUsername = $('#set-scrobble-lfm-username');
+const scrobbleLfmPassword = $('#set-scrobble-lfm-password');
+const scrobbleLbToken = $('#set-scrobble-lb-token');
+const hotkeysEnabledInput = $('#set-hotkeys-enabled');
+const hotkeyPlayPauseInput = $('#set-hotkey-play-pause');
+const hotkeyNextInput = $('#set-hotkey-next');
+const hotkeyPreviousInput = $('#set-hotkey-previous');
 const localPlayer = $('#local-player');
 const localAudio = $('#local-audio');
 const lpPlay = $('#lp-play');
@@ -128,6 +143,18 @@ const DEFAULT_SETTINGS = {
     cutSponsorBlock: false
   },
   discord: { enabled: false, useCustom: false, clientId: '' },
+  scrobble: {
+    enabled: false,
+    service: 'lastfm',
+    lastfm: { apiKey: '', secret: '', username: '', sessionKey: '' },
+    listenbrainz: { token: '', username: '' }
+  },
+  hotkeys: {
+    enabled: false,
+    playPause: 'Ctrl+Alt+Space',
+    next: 'Ctrl+Alt+Right',
+    previous: 'Ctrl+Alt+Left'
+  },
   equalizer: {
     enabled: false,
     preset: 'Flat',
@@ -989,6 +1016,8 @@ const state = {
   appInfo: null,
   discordStatus: null,
   discordBusy: false,
+  scrobbleStatus: null,
+  scrobbleBusy: false,
   cssKey: null,
   eqSetupPromise: null,
   eqSaveTimer: null,
@@ -1122,6 +1151,9 @@ async function init() {
   bindCommands();
   bindKeyboard();
   bindDiscordStatus();
+  bindScrobbleStatus();
+  bindScrobbleControls();
+  bindHotkeyControls();
   bindAuthStatus();
   bindLifecycleEvents();
   bindDownloads();
@@ -1134,6 +1166,7 @@ async function init() {
   await loadSettings();
   loadAppInfo();
   loadDiscordStatus();
+  loadScrobbleStatus();
   loadDownloads(true);
   loadSleepTimer();
   loadUpdaterStatus();
@@ -1324,6 +1357,28 @@ function applySettingsToUI() {
     discordIdInput.value = (settings.discord && settings.discord.clientId) || '';
   }
   updateDiscordAdvancedUI();
+
+  const scrobble = settings.scrobble || DEFAULT_SETTINGS.scrobble;
+  const lfm = scrobble.lastfm || {};
+  if (scrobbleServiceSelect) {
+    scrobbleServiceSelect.value = scrobble.service === 'listenbrainz' ? 'listenbrainz' : 'lastfm';
+  }
+  if (scrobbleLfmKey && document.activeElement !== scrobbleLfmKey) scrobbleLfmKey.value = lfm.apiKey || '';
+  if (scrobbleLfmSecret && document.activeElement !== scrobbleLfmSecret) scrobbleLfmSecret.value = lfm.secret || '';
+  if (scrobbleLfmUsername && document.activeElement !== scrobbleLfmUsername) scrobbleLfmUsername.value = lfm.username || '';
+  updateScrobbleFieldsUI();
+
+  const hotkeys = settings.hotkeys || DEFAULT_SETTINGS.hotkeys;
+  if (hotkeysEnabledInput) hotkeysEnabledInput.checked = Boolean(hotkeys.enabled);
+  if (hotkeyPlayPauseInput && document.activeElement !== hotkeyPlayPauseInput) {
+    hotkeyPlayPauseInput.value = hotkeys.playPause || '';
+  }
+  if (hotkeyNextInput && document.activeElement !== hotkeyNextInput) {
+    hotkeyNextInput.value = hotkeys.next || '';
+  }
+  if (hotkeyPreviousInput && document.activeElement !== hotkeyPreviousInput) {
+    hotkeyPreviousInput.value = hotkeys.previous || '';
+  }
 
   const closeButton = $('#win-close');
   if (closeButton) {
@@ -3059,6 +3114,198 @@ function updateDiscordStatus(status) {
   if (discordRetryBtn) {
     discordRetryBtn.hidden = !(status.enabled && !status.connected && !status.connecting);
   }
+}
+
+/* ---------- Scrobbling ---------- */
+
+function bindScrobbleStatus() {
+  desktop.scrobble.onStatus((status) => updateScrobbleStatus(status));
+}
+
+async function loadScrobbleStatus() {
+  try {
+    const status = await desktop.scrobble.getStatus();
+    updateScrobbleStatus(status);
+  } catch (error) {
+    console.error('Could not load scrobbling status:', error);
+  }
+}
+
+function updateScrobbleFieldsUI() {
+  const service = scrobbleServiceSelect ? String(scrobbleServiceSelect.value || 'lastfm') : 'lastfm';
+  const isListenBrainz = service === 'listenbrainz';
+  if (scrobbleLfmFields) scrobbleLfmFields.hidden = isListenBrainz;
+  if (scrobbleLbFields) scrobbleLbFields.hidden = !isListenBrainz;
+
+  const serviceLabel = isListenBrainz ? 'ListenBrainz' : 'Last.fm';
+  if (scrobbleConnectBtn) {
+    scrobbleConnectBtn.disabled = Boolean(state.scrobbleBusy);
+    if (!state.scrobbleBusy) {
+      scrobbleConnectBtn.textContent = state.scrobbleStatus && state.scrobbleStatus.connected
+        ? 'Disconnect'
+        : `Connect to ${serviceLabel}`;
+    }
+  }
+}
+
+function updateScrobbleStatus(status) {
+  if (!status) return;
+  state.scrobbleStatus = status;
+
+  let text = 'Not connected';
+  let className = '';
+
+  if (!status.enabled) {
+    text = 'Not connected';
+  } else if (status.connected) {
+    const serviceLabel = status.service === 'listenbrainz' ? 'ListenBrainz' : 'Last.fm';
+    text = status.username ? `Connected to ${serviceLabel} as ${status.username}` : `Connected to ${serviceLabel}`;
+    className = 'good';
+  } else if (status.lastError) {
+    text = status.lastError;
+    className = 'bad';
+  }
+
+  if (status.lastScrobble && status.lastScrobble.title) {
+    text += ` · last scrobbled "${status.lastScrobble.title}"`;
+  }
+
+  scrobbleStatusText.textContent = text;
+  scrobbleDot.className = `status-dot${className ? ` ${className}` : ''}`;
+
+  if (scrobbleConnectBtn) {
+    scrobbleConnectBtn.disabled = Boolean(state.scrobbleBusy);
+  }
+  updateScrobbleFieldsUI();
+}
+
+function bindScrobbleControls() {
+  if (scrobbleConnectBtn) {
+    scrobbleConnectBtn.addEventListener('click', async () => {
+      if (state.scrobbleBusy) return;
+
+      const connected = Boolean(
+        state.scrobbleStatus && state.scrobbleStatus.connected
+      );
+
+      if (connected) {
+        state.scrobbleBusy = true;
+        scrobbleConnectBtn.disabled = true;
+        scrobbleConnectBtn.textContent = 'Disconnecting…';
+        try {
+          const status = await desktop.scrobble.disconnect();
+          updateScrobbleStatus(status);
+          toast('Scrobbling disconnected.');
+        } finally {
+          state.scrobbleBusy = false;
+          updateScrobbleStatus(state.scrobbleStatus);
+        }
+        return;
+      }
+
+      const service = scrobbleServiceSelect ? String(scrobbleServiceSelect.value || 'lastfm') : 'lastfm';
+      const payload = service === 'listenbrainz'
+        ? {
+            service,
+            token: scrobbleLbToken ? String(scrobbleLbToken.value || '').trim() : ''
+          }
+        : {
+            service,
+            apiKey: scrobbleLfmKey ? String(scrobbleLfmKey.value || '').trim() : '',
+            secret: scrobbleLfmSecret ? String(scrobbleLfmSecret.value || '').trim() : '',
+            username: scrobbleLfmUsername ? String(scrobbleLfmUsername.value || '').trim() : '',
+            password: scrobbleLfmPassword ? scrobbleLfmPassword.value : ''
+          };
+
+      state.scrobbleBusy = true;
+      scrobbleConnectBtn.disabled = true;
+      scrobbleConnectBtn.textContent = 'Connecting…';
+      try {
+        const result = await desktop.scrobble.connect(payload);
+        if (result && result.ok) {
+          if (scrobbleLfmPassword) scrobbleLfmPassword.value = '';
+          toast('Scrobbling connected.');
+          const status = await desktop.scrobble.getStatus();
+          updateScrobbleStatus(status);
+        } else {
+          updateScrobbleStatus({
+            enabled: state.settings && state.settings.scrobble ? state.settings.scrobble.enabled : false,
+            service,
+            connected: false,
+            username: '',
+            lastError: (result && result.error) || 'Could not connect.',
+            lastScrobble: { title: '', artist: '' }
+          });
+          toast((result && result.error) || 'Could not connect.');
+        }
+      } catch (error) {
+        toast('Could not reach the scrobbling service.');
+      } finally {
+        state.scrobbleBusy = false;
+        updateScrobbleFieldsUI();
+      }
+    });
+  }
+
+  if (scrobbleServiceSelect) {
+    scrobbleServiceSelect.addEventListener('change', async () => {
+      updateScrobbleFieldsUI();
+      await saveSettings({
+        scrobble: { service: String(scrobbleServiceSelect.value || 'lastfm') }
+      });
+    });
+  }
+
+  const lfmPortal = $('#btn-scrobble-lfm-portal');
+  if (lfmPortal) lfmPortal.addEventListener('click', () => desktop.openExternal('https://www.last.fm/api'));
+  const lbPortal = $('#btn-scrobble-lb-portal');
+  if (lbPortal) lbPortal.addEventListener('click', () => desktop.openExternal('https://listenbrainz.org/profile/'));
+}
+
+/* ---------- Global hotkeys ---------- */
+
+function bindHotkeyControls() {
+  const saveAccelerator = async (input, key) => {
+    const value = String(input.value || '').trim().slice(0, 60);
+    if (value && !/^[A-Za-z0-9+ -]{1,60}$/.test(value)) {
+      toast('Use accelerator syntax like Ctrl+Alt+Space.');
+      return;
+    }
+    await saveSettings({ hotkeys: { [key]: value } });
+    const result = await desktop.hotkeys.reapply().catch(() => null);
+    if (result && Array.isArray(result.failures) && result.failures.length) {
+      for (const failure of result.failures) {
+        toast(`"${failure.accelerator}" is taken by another app.`, 6000);
+      }
+    }
+  };
+
+  const attach = (input, key) => {
+    if (!input) return;
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        input.blur();
+      }
+    });
+    input.addEventListener('change', () => saveAccelerator(input, key));
+  };
+
+  if (hotkeysEnabledInput) {
+    hotkeysEnabledInput.addEventListener('change', async (event) => {
+      await saveSettings({ hotkeys: { enabled: event.target.checked } });
+      const result = await desktop.hotkeys.reapply().catch(() => null);
+      if (result && Array.isArray(result.failures) && result.failures.length) {
+        for (const failure of result.failures) {
+          toast(`"${failure.accelerator}" is taken by another app.`, 6000);
+        }
+      }
+    });
+  }
+
+  attach(hotkeyPlayPauseInput, 'playPause');
+  attach(hotkeyNextInput, 'next');
+  attach(hotkeyPreviousInput, 'previous');
 }
 
 /* ---------- Offline downloads / local player ---------- */

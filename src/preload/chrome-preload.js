@@ -55,6 +55,25 @@ contextBridge.exposeInMainWorld('desktop', {
     onStatus: (callback) => subscribe('discord:status', callback)
   },
 
+  scrobble: {
+    getStatus: () => ipcRenderer.invoke('scrobble:status'),
+    connect: (payload) => ipcRenderer.invoke('scrobble:connect', payload || {}),
+    disconnect: () => ipcRenderer.invoke('scrobble:disconnect'),
+    onStatus: (callback) => subscribe('scrobble:status', callback)
+  },
+
+  hotkeys: {
+    reapply: () => ipcRenderer.invoke('hotkeys:reapply')
+  },
+
+  mini: {
+    getState: () => ipcRenderer.invoke('mini:get-state'),
+    command: (action) => ipcRenderer.invoke('mini:command', action),
+    close: () => ipcRenderer.invoke('mini:close'),
+    openMain: () => ipcRenderer.invoke('mini:open-main'),
+    onState: (callback) => subscribe('mini:state', callback)
+  },
+
   sponsorBlock: {
     getSegments: (videoId, categories) => ipcRenderer.invoke('sponsorblock:segments', videoId, categories)
   },

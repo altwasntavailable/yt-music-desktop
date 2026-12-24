@@ -14,6 +14,10 @@ folder:
 - YouTube/Google sign-in cookies for the app's dedicated session partition.
 - App settings, window position, equalizer preferences, and the chosen download
   folder.
+- Scrobbling credentials when you connect a scrobbling service: a Last.fm API
+  key, shared secret, username, and session key, or a ListenBrainz user token
+  and username. Last.fm passwords are used once to sign in and are never
+  stored. Diagnostics reports redact these credentials.
 - Downloaded tracks (only when you choose to download them), including any
   title/artist/album tags and cover art you ask the app to embed.
 - The download index and the optional `yt-dlp` helper.
@@ -50,6 +54,9 @@ The app connects to third-party services only to provide its features:
 - **SponsorBlock** when SponsorBlock is enabled, to fetch segment metadata. The
   same lookup is used when you enable SponsorBlock cutting for downloads.
 - **Discord** only when you connect Discord Rich Presence.
+- **Last.fm / ListenBrainz** only when you connect scrobbling. The app sends the
+  current track title, artist, album, duration, and play timestamp to the
+  service you chose, as those services require.
 - **GitHub** for update checks, downloading the optional `yt-dlp` helper, and
   yt-dlp self-updates when you use the app-managed copy.
 - **YouTube/Google** hosts used by the embedded player and its artwork.
@@ -68,6 +75,14 @@ You can turn track notifications off under **Settings → Desktop**.
 If enabled, the app sends the current track title, artist, album, artwork URL,
 and playback position to your local Discord client through Discord's IPC
 interface. Disable it at any time under **Settings → Discord Rich Presence**.
+
+## Scrobbling
+
+If enabled, the app sends the current track title, artist, album, duration, and
+the play timestamp to Last.fm or ListenBrainz, whichever you connected.
+Scrobbling can be disconnected at any time under **Settings → Scrobbling**;
+disconnecting forgets the Last.fm session key or the ListenBrainz token. The
+app never sends scrobbles to the developer.
 
 ## Downloads
 

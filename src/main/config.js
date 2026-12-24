@@ -33,6 +33,18 @@ const DEFAULTS = {
     useCustom: false,
     clientId: ''
   },
+  scrobble: {
+    enabled: false,
+    service: 'lastfm',
+    lastfm: { apiKey: '', secret: '', username: '', sessionKey: '' },
+    listenbrainz: { token: '', username: '' }
+  },
+  hotkeys: {
+    enabled: false,
+    playPause: 'Ctrl+Alt+Space',
+    next: 'Ctrl+Alt+Right',
+    previous: 'Ctrl+Alt+Left'
+  },
   equalizer: {
     enabled: false,
     preset: 'Flat',
@@ -44,7 +56,8 @@ const DEFAULTS = {
     height: 820,
     x: null,
     y: null,
-    maximized: false
+    maximized: false,
+    mini: { x: null, y: null }
   }
 };
 
@@ -131,6 +144,36 @@ function sanitize(input) {
     clientId: String((merged.discord && merged.discord.clientId) || '').trim().slice(0, 32)
   };
 
+  const scr = merged.scrobble || {};
+  const lfm = scr.lastfm || {};
+  const lb = scr.listenbrainz || {};
+  merged.scrobble = {
+    enabled: Boolean(scr.enabled),
+    service: scr.service === 'listenbrainz' ? 'listenbrainz' : 'lastfm',
+    lastfm: {
+      apiKey: String(lfm.apiKey || '').trim().slice(0, 64),
+      secret: String(lfm.secret || '').trim().slice(0, 64),
+      username: String(lfm.username || '').trim().slice(0, 100),
+      sessionKey: String(lfm.sessionKey || '').trim().slice(0, 64)
+    },
+    listenbrainz: {
+      token: String(lb.token || '').trim().slice(0, 80),
+      username: String(lb.username || '').trim().slice(0, 100)
+    }
+  };
+
+  const hotkeys = merged.hotkeys || {};
+  const sanitizeAccelerator = (value, fallback) => {
+    const text = String(value || '').trim().slice(0, 60);
+    return /^[A-Za-z0-9+ -]{1,60}$/.test(text) ? text : fallback;
+  };
+  merged.hotkeys = {
+    enabled: Boolean(hotkeys.enabled),
+    playPause: sanitizeAccelerator(hotkeys.playPause, DEFAULTS.hotkeys.playPause),
+    next: sanitizeAccelerator(hotkeys.next, DEFAULTS.hotkeys.next),
+    previous: sanitizeAccelerator(hotkeys.previous, DEFAULTS.hotkeys.previous)
+  };
+
   const eq = merged.equalizer || {};
   const gains = Array.isArray(eq.gains) ? eq.gains : [];
   merged.equalizer = {
@@ -151,7 +194,11 @@ function sanitize(input) {
     height: Math.round(clampNumber(win.height, 420, 3500, DEFAULTS.window.height)),
     x: optionalCoordinate(win.x),
     y: optionalCoordinate(win.y),
-    maximized: Boolean(win.maximized)
+    maximized: Boolean(win.maximized),
+    mini: {
+      x: optionalCoordinate(win.mini && win.mini.x),
+      y: optionalCoordinate(win.mini && win.mini.y)
+    }
   };
 
   return merged;
