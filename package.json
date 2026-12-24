@@ -32,6 +32,36 @@
     "electron-builder": "^26.18.0",
     "pngjs": "^7.0.0"
   },
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
+    },
+    "app-builder-lib": {
+      "semver": "^7.8.6",
+      "minimatch": "^11.0.8",
+      "tar": "^8.0.2",
+      "@electron/universal": "^2.0.3"
+    },
+    "@electron/universal": {
+      "minimatch": "^11.0.8"
+    },
+    "node-gyp": {
+      "semver": "^7.8.6",
+      "tar": "^8.0.2"
+    },
+    "global-agent": {
+      "semver": "^7.8.6"
+    },
+    "node-abi": {
+      "semver": "^7.8.6"
+    },
+    "node-api-version": {
+      "semver": "^7.8.6"
+    },
+    "simple-update-notifier": {
+      "semver": "^7.8.6"
+    }
+  },
   "build": {
     "appId": "com.ytmusicdesktop.app",
     "productName": "YT Music Desktop",
