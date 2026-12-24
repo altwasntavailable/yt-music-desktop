@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+PackageIdentifier: altwasntavailable.YTMusicDesktop
+PackageVersion: 1.4.1
+InstallerLocale: en-US
+Platform:
+  - Windows.Desktop
+MinimumOSVersion: 10.0.0.0
+InstallerType: nullsoft
+Scope: user
+InstallModes:
+  - interactive
+  - silent
+InstallerSwitches:
+  Silent: /S
+  SilentWithProgress: /S
+UpgradeBehavior: install
+ReleaseDate: 2026-12-24
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/altwasntavailable/yt-music-desktop/releases/download/v1.4.1/YT-Music-Desktop-Setup-1.4.1.exe
+    InstallerSha256: CCC4662B56B3A870C8EB3C18E6FF2A6C9DB95DB6517CEA29D4BF3DC15DAF0542
+ManifestType: installer
+ManifestVersion: 1.10.0

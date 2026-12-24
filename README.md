@@ -41,8 +41,8 @@ Unofficial. Not affiliated with YouTube or Google.
 
 Download **[the latest release](https://github.com/altwasntavailable/yt-music-desktop/releases/latest)**.
 
-- **Installer:** [YT-Music-Desktop-Setup-1.4.0.exe](https://github.com/altwasntavailable/yt-music-desktop/releases/latest/download/YT-Music-Desktop-Setup-1.4.0.exe)
-- **Portable:** [YT-Music-Desktop-Portable-1.4.0.exe](https://github.com/altwasntavailable/yt-music-desktop/releases/latest/download/YT-Music-Desktop-Portable-1.4.0.exe)
+- **Installer:** [YT-Music-Desktop-Setup-1.4.1.exe](https://github.com/altwasntavailable/yt-music-desktop/releases/latest/download/YT-Music-Desktop-Setup-1.4.1.exe)
+- **Portable:** [YT-Music-Desktop-Portable-1.4.1.exe](https://github.com/altwasntavailable/yt-music-desktop/releases/latest/download/YT-Music-Desktop-Portable-1.4.1.exe)
 - **All releases:** https://github.com/altwasntavailable/yt-music-desktop/releases
 - **Verify:** compare each downloaded file with `SHA256SUMS.txt` from the same release.
 - **Winget:** manifest prepared in [`packaging/winget`](packaging/winget); submission to the Winget repository is pending.
@@ -94,22 +94,22 @@ Download **[the latest release](https://github.com/altwasntavailable/yt-music-de
 
 ## Release integrity
 
-Each release publishes `SHA256SUMS.txt` next to the installer and portable build. The examples below use 1.4.0:
+Each release publishes `SHA256SUMS.txt` next to the installer and portable build. The examples below use 1.4.1:
 
 ```powershell
-certutil -hashfile YT-Music-Desktop-Setup-1.4.0.exe SHA256
+certutil -hashfile YT-Music-Desktop-Setup-1.4.1.exe SHA256
 ```
 
-1.4.0 SHA-256 values:
+1.4.1 SHA-256 values:
 
-- Installer: `2a5861a01ab5fdb3243005f92ac21d049a592c5f4e322127ec4701bee7eb5e98`
-- Portable: `876875c5f0c77e623395bcb318225937d0902d01a3917bd853051db6815fe01b`
+- Installer: `ccc4662b56b3a870c8eb3c18e6ff2a6c9db95db6517cea29d4bf3dc15daf0542`
+- Portable: `585075d6dd78b7af6dd3d1de303ba7c81908bb97012eb491310726a857dbf08e`
 
 Starting with the automated release workflow, builds also attach GitHub build
 provenance attestations. Verify one with the GitHub CLI:
 
 ```powershell
-gh attestation verify YT-Music-Desktop-Setup-1.4.0.exe --repo altwasntavailable/yt-music-desktop
+gh attestation verify YT-Music-Desktop-Setup-1.4.1.exe --repo altwasntavailable/yt-music-desktop
 ```
 
 Code signing is not configured yet; SmartScreen may warn on first launch. See
