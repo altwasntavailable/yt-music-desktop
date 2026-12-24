@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.4.1 — 2026-12-24
+
+### Changed
+
+- **Electron updated to 45.8.2** — picks up the latest Chromium and Node
+  security fixes in the runtime.
+- **Dependency security** — all npm audit findings are resolved: `cross-spawn`
+  is updated to 7.1.2 (Windows command-injection fixes), and npm overrides pin
+  `semver` to 7.8.6+, `minimatch` to 11.x, and `tar` to 8.x across the
+  dependency tree. The audit now reports zero vulnerabilities. The Windows
+  package build and the packed app were verified against the new tree.
+
 ## 1.4.0 — 2026-12-24
 
 ### Added
