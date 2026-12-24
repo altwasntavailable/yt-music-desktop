@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.4.2 — 2026-12-24
+
+### Fixed
+
+- **Page could become uninteractable after an auto-dismissed popup.** When the
+  "Still watching?" prompt (or the premium promo) was dismissed by hiding its
+  content, YouTube Music's full-screen popup container stayed open as an
+  invisible layer that swallowed every click: the page kept painting and
+  playing and the keyboard still worked, but nothing could be clicked until the
+  app was restarted. The app now closes the dialog through YouTube's own API
+  (and its native close-popups action) instead of just hiding the content, and
+  a background sweep re-hides any popup container that has no visible content,
+  so a stuck overlay heals itself within seconds no matter what caused it.
+
 ## 1.4.1 — 2026-12-24
 
 ### Changed

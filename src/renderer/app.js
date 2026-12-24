@@ -616,7 +616,18 @@ const DISMISS_PROMO_JS = `
     promo.dataset.ytmdDismissed = '1';
     promo.style.display = 'none';
     const dialog = promo.closest('tp-yt-paper-dialog');
-    if (dialog) dialog.style.display = 'none';
+    if (dialog) {
+      // Hiding the promo content alone leaves YTM's dialog and its full-screen
+      // popup container "open" as an invisible layer that swallows every click
+      // while the page keeps playing. Close the dialog itself.
+      if (typeof dialog.close === 'function') {
+        try { dialog.close(); } catch (error) {}
+      }
+      if (dialog.opened) {
+        try { dialog.opened = false; } catch (error) {}
+      }
+      dialog.style.display = 'none';
+    }
     const buttons = Array.from(promo.querySelectorAll('button, tp-yt-paper-button, yt-button-renderer'));
     const dismiss = buttons.find((button) => {
       const text = ((button.textContent || '') + ' '
@@ -708,10 +719,35 @@ const STILL_WATCHING_JS = `
 
       if (!clicked) {
         // If the expected button could not be found, hide the prompt so playback
-        // is not blocked by an unclickable overlay.
+        // is not blocked by an unclickable overlay. Closing the dialog itself —
+        // not just its content — is what makes YTM clear its full-screen popup
+        // container. Hiding only the renderer leaves an invisible layer that
+        // eats every click while the page looks and plays normally.
         root.style.display = 'none';
         const backdrop = dialog.querySelector('tp-yt-iron-overlay-backdrop');
         if (backdrop) backdrop.style.display = 'none';
+        if (typeof dialog.close === 'function') {
+          try { dialog.close(); } catch (error) {}
+        }
+        if (dialog.opened) {
+          try { dialog.opened = false; } catch (error) {}
+        }
+        dialog.style.display = 'none';
+        // Also ask YouTube to close its popups through its own action system,
+        // which runs the same cleanup as pressing Escape or a dismiss button.
+        try {
+          (dialog || document.body).dispatchEvent(new CustomEvent('yt-action', {
+            bubbles: true,
+            cancelable: false,
+            composed: true,
+            detail: {
+              actionName: 'yt-close-popups-action',
+              args: [],
+              optionalAction: false,
+              returnValue: []
+            }
+          }));
+        } catch (error) {}
       }
 
       // YouTube pauses playback when this prompt appears; resume it.
@@ -725,6 +761,38 @@ const STILL_WATCHING_JS = `
     }
 
     return handled;
+  })()
+`;
+
+// YouTube Music hosts its dialogs inside ytmusic-popup-container, a
+// full-screen layer. When a popup opens, YTM removes the container's hidden
+// attribute; when the popup closes properly, it restores it. If a dialog's
+// content is hidden without going through YTM's own close path — ad skipping,
+// the promo/still-watching auto-dismiss, or a YTM bug — the container stays
+// "open" as an invisible transparent layer that swallows every click. The
+// page still paints and plays and keyboard input still works, so it looks
+// alive but cannot be interacted with. Sweep any open container that has no
+// visible content inside it.
+//
+// Note: ytmusic-popup-container is a Polymer shady-DOM element, so
+// container.children is always empty; check the whole subtree instead.
+const SWEEP_POPUPS_JS = `
+  (() => {
+    const isRendered = (element) => {
+      const style = window.getComputedStyle(element);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      return element.getClientRects().length > 0;
+    };
+    let swept = false;
+    Array.from(document.querySelectorAll('ytmusic-popup-container')).forEach((container) => {
+      if (container.hidden) return;
+      const hasVisibleContent = Array.from(container.querySelectorAll('*')).some(isRendered);
+      if (!hasVisibleContent) {
+        container.hidden = true;
+        swept = true;
+      }
+    });
+    return swept;
   })()
 `;
 
@@ -1734,6 +1802,14 @@ function dismissStillWatching() {
   webview.executeJavaScript(STILL_WATCHING_JS, false).catch(() => {});
 }
 
+// Heals invisible click-swallowing popup containers left behind by any
+// dismissal path (or by YouTube Music itself).
+function sweepPopups() {
+  if (!state.guestReady) return;
+  if (!isMusicUrl(webview.getURL())) return;
+  webview.executeJavaScript(SWEEP_POPUPS_JS, false).catch(() => {});
+}
+
 function needsAudioGraph() {
   return Boolean(
     state.eq.enabled
@@ -1846,6 +1922,7 @@ function startPolling() {
   setInterval(enforceAudioOnly, 4000);
   setInterval(dismissPromo, 3000);
   setInterval(dismissStillWatching, 3000);
+  setInterval(sweepPopups, 3000);
   setInterval(applyPlaybackExtras, 4000);
 }
 

@@ -50,13 +50,14 @@ const DUMP_DOM_PATH = getArgValue('--dump-dom=');
 const OPEN_DRAWER = getArgValue('--open-drawer=');
 const OPEN_MINI = process.argv.includes('--open-mini');
 const AUTOPLAY_TEST = process.argv.includes('--autoplay-test');
+const SWEEP_TEST = process.argv.includes('--sweep-test');
 const CLICK_SIGNIN_TEST = process.argv.includes('--click-signin-test');
 const BROWSER_AUTH_TEST = process.argv.includes('--browser-auth-test');
 const START_HIDDEN = process.argv.includes('--hidden');
 const DUMP_DELAY = Math.max(1500, Number(getArgValue('--dump-delay=')) || 4000);
 const SCREENSHOT_DELAY = Math.max(3000, Number(getArgValue('--screenshot-delay=')) || 6500);
 const WATCHDOG_DISABLED = IS_DEV
-  || Boolean(SCREENSHOT_PATH || DUMP_DOM_PATH || AUTOPLAY_TEST || CLICK_SIGNIN_TEST || BROWSER_AUTH_TEST)
+  || Boolean(SCREENSHOT_PATH || DUMP_DOM_PATH || AUTOPLAY_TEST || SWEEP_TEST || CLICK_SIGNIN_TEST || BROWSER_AUTH_TEST)
   || process.env.YTMD_DISABLE_WATCHDOG === '1';
 
 // Freeze/wake/crash auto-recovery is opt-in. By default the app must not reload
@@ -1503,7 +1504,7 @@ function configureGuest(contents) {
   });
   contents.on('did-finish-load', () => {
     guestLoadStartedAt = 0;
-    if (SCREENSHOT_PATH || DUMP_DOM_PATH) scheduleDebugCapture();
+    if (SCREENSHOT_PATH || DUMP_DOM_PATH || SWEEP_TEST) scheduleDebugCapture();
   });
   contents.on('did-start-loading', () => {
     guestLoadStartedAt = Date.now();
@@ -2231,6 +2232,105 @@ function scheduleDebugCapture() {
   }
   if (AUTOPLAY_TEST) {
     setTimeout(() => sendCommand('autoplay-test'), 1900);
+  }
+  if (SWEEP_TEST) {
+    // Regression test for the invisible popup-container bug: when a dialog's
+    // content is hidden without closing the dialog, ytmusic-popup-container
+    // stays open as an invisible full-screen layer that swallows every click.
+    // Phase 1: an open container with a visible dialog must be left alone.
+    // Phase 2: once the dialog's content is hidden, the sweep must re-hide the
+    // container.
+    const runGuest = (script, userGesture) => {
+      if (!guestContents || guestContents.isDestroyed()) return Promise.reject(new Error('No guest webContents'));
+      return guestContents.executeJavaScript(script, userGesture);
+    };
+
+    const readState = () => runGuest(`(() => {
+      const container = document.querySelector('ytmusic-popup-container');
+      return {
+        containerHidden: container ? container.hasAttribute('hidden') : null,
+        containerDisplay: container ? window.getComputedStyle(container).display : null
+      };
+    })()`, false);
+
+    setTimeout(async () => {
+      try {
+        const immediate = await runGuest(`(() => {
+          const container = document.querySelector('ytmusic-popup-container');
+          if (!container) return { planted: false };
+          container.removeAttribute('hidden');
+          const content = document.createElement('div');
+          content.id = 'ytmd-sweep-fixture';
+          content.textContent = 'ytmd sweep-test fixture';
+          content.style.cssText = 'position:fixed;top:80px;left:80px;width:260px;height:120px;background:#333;color:#fff;z-index:9999;';
+          container.appendChild(content);
+          return {
+            planted: true,
+            hiddenNow: container.hasAttribute('hidden'),
+            displayNow: window.getComputedStyle(container).display,
+            contentInTree: container.contains(content),
+            contentRects: content.getClientRects().length
+          };
+        })()`, false);
+        console.log('[sweep-test] phase 1 planted:', JSON.stringify(immediate));
+
+        for (const delay of [1500, 3500, 5500]) {
+          setTimeout(async () => {
+            const snapshot = await runGuest(`(() => {
+              const container = document.querySelector('ytmusic-popup-container');
+              const content = document.getElementById('ytmd-sweep-fixture');
+              return {
+                at: ${delay},
+                containerHidden: container ? container.hasAttribute('hidden') : null,
+                containerDisplay: container ? window.getComputedStyle(container).display : null,
+                contentInTree: container ? container.contains(content) : null,
+                contentRects: content ? content.getClientRects().length : null
+              };
+            })()`, false).catch((error) => ({ at: delay, error: error.message }));
+            console.log('[sweep-test] timeline:', JSON.stringify(snapshot));
+          }, delay);
+        }
+      } catch (error) {
+        console.error('[sweep-test] phase 1 setup failed:', error.message);
+        quitApp();
+        return;
+      }
+
+      setTimeout(async () => {
+        let phase1 = null;
+        let phase2 = null;
+        try {
+          phase1 = await readState();
+          console.log('[sweep-test] phase 1 result:', JSON.stringify(phase1));
+
+          await runGuest(`(() => {
+            const content = document.getElementById('ytmd-sweep-fixture');
+            if (!content) return false;
+            content.style.display = 'none';
+            return true;
+          })()`, false);
+          console.log('[sweep-test] phase 2: stuck popup simulated');
+        } catch (error) {
+          console.error('[sweep-test] phase 2 setup failed:', error.message);
+          quitApp();
+          return;
+        }
+
+        setTimeout(async () => {
+          try {
+            phase2 = await readState();
+          } catch (error) {
+            console.error('[sweep-test] phase 2 read failed:', error.message);
+          }
+          console.log('[sweep-test] phase 2 result:', JSON.stringify(phase2));
+          const phase1Passed = phase1 && phase1.containerHidden === false;
+          const phase2Passed = phase2 && phase2.containerHidden === true;
+          const passed = phase1Passed && phase2Passed;
+          console.log(passed ? '[sweep-test] PASS' : '[sweep-test] FAIL');
+          setTimeout(() => quitApp(), 200);
+        }, 7000);
+      }, 5000);
+    }, 3000);
   }
   if (CLICK_SIGNIN_TEST) {
     setTimeout(() => sendCommand('click-signin-test'), 2500);
